@@ -1,0 +1,78 @@
+{
+  "_about": "Your brand file. Copy it to brand.json and describe your own company. Gemini reads all of it with every photo, so every key below shapes how photos are sorted. Keys starting with _ are notes for people and are ignored. Keep each description to one line: what a photo would need to show to earn the tag.",
+  "company": "Example Studio",
+  "brief": "Example Studio is about 40 people who design and build software for healthcare and education organisations. We work from one office in Lisbon and remotely across Europe. Clients stay for years; we show the thinking behind the work, not only the work.",
+  "categories": {
+    "_source": "What your content needs a photo for. Gemini picks exactly one; tags carry the rest.",
+    "team-at-work": "people working: at desks, pairing, at a screen, in a standup",
+    "team-portrait": "one or a few people posing or clearly the subject",
+    "meeting-workshop": "a meeting, workshop, training, review or talk in progress",
+    "whiteboard-sketch": "whiteboards, sticky notes, paper sketches, diagrams on a wall",
+    "office-space": "the office itself, desks, rooms, building, with or without people",
+    "celebration": "birthdays, holidays, farewells, cakes, decorations",
+    "offsite-outing": "trips, team lunches and dinners, travel together",
+    "client-visit-event": "clients, partners, conferences, external events",
+    "product-screen": "a photo or capture of something you built shown on a device",
+    "screenshot-document": "screenshots, scanned documents, receipts, IDs, slides, chat captures",
+    "other": "anything else"
+  },
+  "locations": {
+    "_source": "Your places. Gemini adds other and unknown itself.",
+    "lisbon-office": "the Lisbon office",
+    "client-site": "at a client's office or event"
+  },
+  "pillars": {
+    "_source": "The themes your public content is about. A photo is tagged with the pillars it could illustrate truthfully.",
+    "craft": "How we design and build: people at work, reviews, pairing, sketches.",
+    "people": "How we hire and grow people: mentoring, learning, onboarding.",
+    "the-work": "What we built and for whom: launches, the software in use, the team with a client."
+  },
+  "stories": {
+    "_source": "The stories you tell again and again. Tag only when the photo could honestly sit beside that story.",
+    "long-partnerships": "Clients stay for years and grow with us.",
+    "culture": "Who we are together: celebrations, meals, outings, care for each other."
+  },
+  "audiences": {
+    "buyers": "People deciding whether to hire you.",
+    "talent": "People deciding whether to work for you.",
+    "peers": "Others in your industry who learn from how you work."
+  },
+  "surfaces": {
+    "website-hero": "A wide, high-quality, unmistakably real image strong enough to open a page.",
+    "careers": "Job postings and what working here is like.",
+    "case-study": "A case study page: the team with a client, or the work in use.",
+    "blog-header": "The lead image of an article.",
+    "social": "A post on the company's or a team member's social account.",
+    "none": "Not usable as is."
+  },
+  "guardrails": {
+    "_source": "What must keep a photo out, or needs someone's decision before it goes out.",
+    "client_visible": "A client's name, logo, people, screens or documents can be identified.",
+    "screen_content": "Readable code, chat, email, dashboards or client data on a screen.",
+    "personal": "Personal life rather than work life: family events, private trips, alcohol, children, someone caught unflatteringly.",
+    "stock_like": "Looks staged or like stock photography."
+  },
+  "blocking_flags": ["screen_content", "personal", "stock_like"],
+  "call_flags": ["client_visible"],
+  "call_label": "needs sign-off",
+  "extra_rules": [
+    "If the context names a client and the photo is from that visit or event, add client_visible."
+  ],
+  "global_standard": {
+    "_source": "The standard buyer-facing images must meet. Photos below buyer_min_global_read lose the buyer surfaces.",
+    "rule": "Our buyers are organisation heads in Europe and the US. A buyer-facing image must read, to them, as a modern, confident workplace. Judge the setting, the light and the framing, never the people.",
+    "buyer_surfaces": ["website-hero", "case-study", "blog-header"],
+    "buyer_min_global_read": 4,
+    "issues": {
+      "clutter": "Loose cables, piled papers, bags, bottles or boxes in frame.",
+      "worn-surfaces": "Stained, peeling or unfinished walls, floors or furniture.",
+      "exposed-wiring": "Visible wiring, switchboards, pipes or extension boards.",
+      "cramped": "People or desks packed tight; no breathing room in the frame.",
+      "poor-light": "Dim or yellow overhead light, harsh flash, blown-out windows.",
+      "dated-equipment": "Old monitors, worn keyboards, visibly old devices.",
+      "crowd": "A large posed group or a crowded room with no clear subject.",
+      "low-resolution": "Too soft or small to hold up on a large screen."
+    },
+    "reshoot_guide": "For every photo, say how the same moment would be shot to a world-class standard with what the company already has: the angle, the light (window light, golden hour, no overhead tubes), the framing and depth (one clear subject, shallow background), what to clear from the frame, and what to fix in the space itself. Practical and specific to this photo, not general advice."
+  }
+}

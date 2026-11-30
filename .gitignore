@@ -1,0 +1,17 @@
+# Your company's settings and keys stay on your machine
+config.json
+brand.json
+client_secret*.json
+service-account*.json
+*.key
+gemini_key
+oauth_token.json
+# The library itself (photos of people, catalog) never goes in git
+catalog.db
+*.db
+images/
+gallery.html
+catalog.csv
+__pycache__/
+.venv/
+venv/

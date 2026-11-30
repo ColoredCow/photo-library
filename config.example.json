@@ -1,0 +1,42 @@
+{
+  "library_dir": "~/Photo-Library",
+  "brand_file": "brand.json",
+  "since": "2018-01-01",
+  "min_side_px": 500,
+  "gemini_model": [
+    "gemini-3.5-flash",
+    "gemini-flash-lite-latest",
+    "gemini-3.1-flash-lite"
+  ],
+  "gemini_key_file": "~/.config/photo-library/gemini_key",
+  "gemini_pause_seconds": 7,
+  "auth": {
+    "mode": "oauth",
+    "oauth_client_file": "~/.config/photo-library/client_secret.json",
+    "me": "you@example.com",
+    "service_account_file": "~/.config/photo-library/service-account.json"
+  },
+  "users": [
+    "someone-who-agreed@example.com"
+  ],
+  "drive": {
+    "enabled": true,
+    "my_drive": false,
+    "shared_drive_ids": [],
+    "folder_ids": [],
+    "exclude_folder_ids": []
+  },
+  "chat": {
+    "enabled": true,
+    "include_dms": false,
+    "space_ids": [],
+    "image_types": [
+      "image/jpeg",
+      "image/jpg",
+      "image/heic",
+      "image/heif",
+      "image/webp"
+    ]
+  },
+  "tag_last": []
+}
