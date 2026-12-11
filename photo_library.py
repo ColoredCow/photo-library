@@ -955,7 +955,8 @@ def cleanup_plan(db):
                             ("not looked up yet: run `similar`" if s["can_trash"] is None else
                              f"owned by {(s['owner'] or 'someone else').split('@')[0]}: only they can bin it"))
         g["bytes"] = sum((s["size_bytes"] or 0) for s in g["spares"] if not s["why_not"] and not s["trashed_at"])
-    plan.sort(key=lambda g: -g["bytes"])
+    # order by everything the group could free, binned or not, so binning one never moves its group
+    plan.sort(key=lambda g: (-sum((s["size_bytes"] or 0) for s in g["spares"] if not s["why_not"]), g["id"]))
     return plan
 
 
@@ -1019,7 +1020,8 @@ def render_cleanup(db, lib, allow_trash):
         can = sum(1 for s in g["spares"] if not s["why_not"] and not s["trashed_at"])
         allbtn = (f' <button data-all="{esc(g["id"])}">Move all {can} to the bin</button>'
                   if allow_trash and can > 1 else "")
-        sections.append(f'<section data-can="{int(can > 0)}"><h3>{head} · {len(g["spares"])} spare · '
+        binned_here = any(s["trashed_at"] for s in g["spares"])
+        sections.append(f'<section data-can="{int(can > 0 or binned_here)}"><h3>{head} · {len(g["spares"])} spare · '
                         f'{mb(g["bytes"])} you can free{allbtn}</h3>{warn}<div class="row">{"".join(cards)}</div></section>')
 
     owners = "".join(f"<li>{esc(k)}: {v}</li>" for k, v in sorted(by_owner.items(), key=lambda x: -x[1]))
@@ -1045,6 +1047,8 @@ Nothing goes to the bin until you click.</p>
 <div class="bar"><label><input type="checkbox" id="mine" checked> only groups with something I can bin</label> <span id="n"></span></div>
 {"".join(sections)}
 <script>
+const reload=()=>{{sessionStorage.cleanupY=scrollY;location.reload()}};
+if(sessionStorage.cleanupY){{scrollTo(0,+sessionStorage.cleanupY);delete sessionStorage.cleanupY}}
 const f=()=>{{let n=0;document.querySelectorAll('section').forEach(s=>{{const on=!mine.checked||s.dataset.can=='1';s.style.display=on?'':'none';n+=on}});
 document.getElementById('n').textContent=n+' groups'}};mine.oninput=f;f();
 const post=(path,body)=>fetch(path,{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}})
@@ -1052,11 +1056,11 @@ const post=(path,body)=>fetch(path,{{method:'POST',headers:{{'Content-Type':'app
 const act=(id,a)=>a=='keep'||a=='unkeep'?post('/api/decide',{{id,decision:a=='keep'?'keep':''}}):post('/api/trash',{{id,undo:a=='undo'}});
 document.querySelectorAll('figure button').forEach(b=>b.onclick=()=>{{b.disabled=true;
  if(b.dataset.a=='trash')b.textContent='Binning… (first time: approve on the Google page that opens)';
- act(b.closest('figure').id,b.dataset.a).then(()=>location.reload()).catch(e=>{{alert(e.message);b.disabled=false}})}});
+ act(b.closest('figure').id,b.dataset.a).then(reload).catch(e=>{{alert(e.message);b.disabled=false}})}});
 document.querySelectorAll('button[data-all]').forEach(b=>b.onclick=async()=>{{b.disabled=true;
  for(const x of b.closest('section').querySelectorAll('button[data-a=trash]')){{
   try{{await act(x.closest('figure').id,'trash')}}catch(e){{alert(e.message);break}}}}
- location.reload()}});
+ reload()}});
 </script></body></html>"""
 
 
