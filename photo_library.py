@@ -16,7 +16,7 @@ Nothing here moves, copies or shares anything in Drive or Chat. Originals stay w
 they are; the library keeps a 1600px copy for browsing and a link back to the original.
 The one exception is opt-in: with "allow_drive_trash": true in the config, the Cleanup page
 offers a button to move a spare copy to Drive's bin, one click per photo, undoable there for
-30 days. It needs a one-time `signin` for write access to Drive.
+30 days. The first click asks Google for write access to Drive (or run `signin` beforehand).
 The library folder (images, catalog.db, gallery.html) lives outside the repo, because it
 holds photos of people and is far too large for git. See README.md for setup.
 """
@@ -245,7 +245,7 @@ def credentials(cfg, scopes, user=None, interactive=True):
                               "python3 photo_library.py signin --config <your config>")
         flow = InstalledAppFlow.from_client_secrets_file(
             os.path.expanduser(auth.get("oauth_client_file", "client_secret.json")), sorted(granted | set(want)))
-        creds = flow.run_local_server(port=0)
+        creds = flow.run_local_server(port=0, timeout_seconds=300)  # never wait forever on an unanswered page
     token.write_text(creds.to_json())
     token.chmod(0o600)
     return creds
@@ -790,7 +790,12 @@ def cmd_serve(cfg, args):
                     db.execute("UPDATE photos SET decision=? WHERE id=?", (body["decision"] or None, body["id"]))
                 elif self.path == "/api/trash":
                     try:
-                        trash_photo(cfg, db, body["id"], undo=bool(body.get("undo")))
+                        try:
+                            trash_photo(cfg, db, body["id"], undo=bool(body.get("undo")))
+                        except NeedsSignIn:
+                            # first bin: open Google's approval page in the browser, wait for it, then bin
+                            credentials(cfg, DRIVE_TRASH_SCOPES)
+                            trash_photo(cfg, db, body["id"], undo=bool(body.get("undo")))
                     except (PermissionError, NeedsSignIn) as e:
                         return self._send(409, str(e), "text/plain")
                 elif self.path == "/api/note":
@@ -1046,6 +1051,7 @@ const post=(path,body)=>fetch(path,{{method:'POST',headers:{{'Content-Type':'app
  .then(async r=>{{if(!r.ok)throw new Error(await r.text());return r}});
 const act=(id,a)=>a=='keep'||a=='unkeep'?post('/api/decide',{{id,decision:a=='keep'?'keep':''}}):post('/api/trash',{{id,undo:a=='undo'}});
 document.querySelectorAll('figure button').forEach(b=>b.onclick=()=>{{b.disabled=true;
+ if(b.dataset.a=='trash')b.textContent='Binning… (first time: approve on the Google page that opens)';
  act(b.closest('figure').id,b.dataset.a).then(()=>location.reload()).catch(e=>{{alert(e.message);b.disabled=false}})}});
 document.querySelectorAll('button[data-all]').forEach(b=>b.onclick=async()=>{{b.disabled=true;
  for(const x of b.closest('section').querySelectorAll('button[data-a=trash]')){{

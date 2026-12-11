@@ -70,11 +70,7 @@ Then run `python3 photo_library.py run` daily (cron or launchd) until the backlo
 
 The Cleanup page (http://localhost:8765/cleanup) lists every group of copies and near-identical shots, biggest savings first. One photo in each group is kept: the one you marked **Keep**, otherwise the one Gemini read best, Drive over Chat when they tie. **Keep this too** protects a photo that is a different picture after all.
 
-To bin spares from the page, set `"allow_drive_trash": true` in `config.json` and sign in once more for write access to Drive:
-
-```bash
-python3 photo_library.py signin
-```
+To bin spares from the page, set `"allow_drive_trash": true` in `config.json`. The first time you click a bin button, Google's approval page opens in your browser to add write access to Drive; approve it and the photo is binned. (Or approve beforehand with `python3 photo_library.py signin`.)
 
 Each spare then gets a **Move to Drive bin** button. Nothing is binned until you click, the kept photo can never be binned, and binned files stay in Drive's bin for 30 days: **Undo** on the page, or restore in Drive. Only files you can bin get a button. Files other people own are listed by owner, because only they can bin them, and Chat photos stay, because only their sender can remove them. Similarity is judged on a 256-bit difference hash; `similar_max_distance` (default 40) sets how alike two photos must be, and above about 40 unrelated photos start to pair.
 
