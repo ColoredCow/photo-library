@@ -7,11 +7,16 @@ Run from this folder:
     python3 photo_library.py gallery   # write gallery.html to browse and filter
     python3 photo_library.py run       # all three, in order
     python3 photo_library.py export    # write catalog.csv
+    python3 photo_library.py similar   # group exact copies and near-identical shots
+    python3 photo_library.py serve     # the library as a local app, with a Cleanup page
 
 Common flags: --config config.json   --limit 20 (try on a few first)
 
 Nothing here moves, copies or shares anything in Drive or Chat. Originals stay where
 they are; the library keeps a 1600px copy for browsing and a link back to the original.
+The one exception is opt-in: with "allow_drive_trash": true in the config, the Cleanup page
+offers a button to move a spare copy to Drive's bin, one click per photo, undoable there for
+30 days. It needs a one-time `signin` for write access to Drive.
 The library folder (images, catalog.db, gallery.html) lives outside the repo, because it
 holds photos of people and is far too large for git. See README.md for setup.
 """
@@ -31,6 +36,7 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
+DRIVE_TRASH_SCOPES = ["https://www.googleapis.com/auth/drive"]  # only with "allow_drive_trash"
 CHAT_SCOPES = [
     "https://www.googleapis.com/auth/chat.spaces.readonly",
     "https://www.googleapis.com/auth/chat.messages.readonly",
@@ -172,6 +178,8 @@ def load_config(path):
     cfg.setdefault("gemini_model", ["gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-3.1-flash-lite"])
     cfg.setdefault("min_side_px", 500)
     cfg.setdefault("since", "2018-01-01")
+    cfg.setdefault("similar_max_distance", 40)  # of 256 bits; above ~40 unrelated photos start to pair
+    cfg.setdefault("allow_drive_trash", False)
     cfg["library_dir"] = pathlib.Path(os.path.expanduser(cfg["library_dir"]))
     cfg["library_dir"].mkdir(parents=True, exist_ok=True)
     return cfg
@@ -190,7 +198,8 @@ def open_db(cfg):
     have = {r[1] for r in db.execute("PRAGMA table_info(photos)")}
     for col in ("pillars", "stories", "audiences", "surfaces", "flags", "brand_fit INTEGER", "story_hook", "folder",
                 "global_read INTEGER", "global_issues", "reshoot", "setting_fixes", "crop_rescue",
-                "decision", "note", "note_at"):
+                "decision", "note", "note_at", "similar_group", "owner", "can_trash INTEGER",
+                "size_bytes INTEGER", "trashed_at"):
         if col.split()[0] not in have:
             db.execute(f"ALTER TABLE photos ADD COLUMN {col}")
     return db
@@ -206,7 +215,11 @@ def upsert(db, row):
 
 # ---------------------------------------------------------------- Google auth
 
-def credentials(cfg, scopes, user=None):
+class NeedsSignIn(Exception):
+    """The saved sign-in lacks a scope, and this caller cannot open a browser to ask for it."""
+
+
+def credentials(cfg, scopes, user=None, interactive=True):
     """OAuth as yourself, or a service account acting as `user` (domain-wide delegation)."""
     auth = cfg.get("auth", {})
     if auth.get("mode") == "service_account":
@@ -218,23 +231,29 @@ def credentials(cfg, scopes, user=None):
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
-    all_scopes = DRIVE_SCOPES + CHAT_SCOPES
+    want = DRIVE_SCOPES + CHAT_SCOPES + [s for s in scopes if s not in DRIVE_SCOPES + CHAT_SCOPES]
     token = cfg["library_dir"] / "oauth_token.json"
-    creds = Credentials.from_authorized_user_file(str(token), all_scopes) if token.exists() else None
-    if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
+    granted = set(json.loads(token.read_text()).get("scopes") or []) if token.exists() else set()
+    creds = None
+    if set(want) <= granted:  # keep a wider earlier grant (e.g. write access) instead of narrowing it
+        creds = Credentials.from_authorized_user_file(str(token), sorted(granted))
+        if creds.expired and creds.refresh_token:
+            creds.refresh(Request())
     if not creds or not creds.valid:
+        if not interactive:
+            raise NeedsSignIn("Drive write access is not granted yet. Run once in a terminal: "
+                              "python3 photo_library.py signin --config <your config>")
         flow = InstalledAppFlow.from_client_secrets_file(
-            os.path.expanduser(auth.get("oauth_client_file", "client_secret.json")), all_scopes)
+            os.path.expanduser(auth.get("oauth_client_file", "client_secret.json")), sorted(granted | set(want)))
         creds = flow.run_local_server(port=0)
     token.write_text(creds.to_json())
     token.chmod(0o600)
     return creds
 
 
-def service(cfg, name, version, scopes, user=None):
+def service(cfg, name, version, scopes, user=None, interactive=True):
     from googleapiclient.discovery import build
-    return build(name, version, credentials=credentials(cfg, scopes, user), cache_discovery=False)
+    return build(name, version, credentials=credentials(cfg, scopes, user, interactive), cache_discovery=False)
 
 
 def accounts(cfg):
@@ -615,8 +634,8 @@ def render_page(db, lib):
     as a file it is read-only."""
     # Also shows photos tagged under an earlier version of the tags and waiting to be re-tagged,
     # marked as such, so a change to the tags never hides photos already seen.
-    rows = db.execute("SELECT * FROM photos WHERE status='tagged' OR (status='new' AND category IS NOT NULL "
-                      "AND local_path IS NOT NULL AND local_path != '') "
+    rows = db.execute("SELECT * FROM photos WHERE trashed_at IS NULL AND (status='tagged' OR (status='new' "
+                      "AND category IS NOT NULL AND local_path IS NOT NULL AND local_path != '')) "
                       "ORDER BY (decision='keep') DESC, (status='tagged') DESC, usable DESC, global_read DESC, brand_fit DESC, "
                       "authenticity DESC").fetchall()
     esc = lambda x: html.escape(str(x) if x is not None else "")
@@ -645,7 +664,7 @@ def render_page(db, lib):
                       + (f'<p><b>Rescue this one:</b> {esc(r["crop_rescue"])}</p>' if r["crop_rescue"] else "")
                       + "</details>")
         cards.append(
-            f'<figure id="{esc(r["id"])}" {attrs} data-usable="{r["usable"]}" data-fit="{r["brand_fit"] or 0}" '
+            f'<figure id="{esc(r["id"])}" {attrs} data-source="{esc(r["source"])}" data-usable="{r["usable"]}" data-fit="{r["brand_fit"] or 0}" '
             f'data-global="{r["global_read"] or 0}" data-call="{int(bool(set(flags) & CALL_FLAGS))}" '
             f'data-pending="{int(pending)}" data-decision="{esc(r["decision"])}" data-hasnote="{int(bool(r["note"]))}" data-text="{esc(text)}">'
             f'<a href="{esc(link or rel)}" target="_blank"><img loading="lazy" src="{esc(rel)}" alt="{esc(r["alt_text"])}"></a>'
@@ -660,7 +679,7 @@ def render_page(db, lib):
             f'<p class="tags">for {esc(r["audiences"]) or "-"} · on {esc(r["surfaces"]) or "-"}</p>'
             + (f'<p class="tags">setting: {esc(r["global_issues"])}</p>' if r["global_issues"] else "")
             + advice
-            + f'<small>{esc(r["folder"] or r["place"])}</small>'
+            + f'<small>{"Drive" if r["source"] == "drive" else "Chat"} · {esc(r["folder"] or r["place"])}</small>'
             + (f'<br><em>{esc(" · ".join(notes))}</em>' if notes else "")
             + f'<textarea placeholder="Your note on this image: what it is for, what to change…">{esc(r["note"])}</textarea>'
             f'<span class="saved"></span></figcaption></figure>')
@@ -688,12 +707,12 @@ details{{margin:6px 0;font-size:13px}}summary{{cursor:pointer;color:var(--soft)}
 textarea{{width:100%;box-sizing:border-box;margin-top:6px;min-height:44px;font:13px system-ui;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:4px}}
 .act{{display:flex;gap:6px;margin-bottom:6px}}.act button{{font-size:12px;cursor:pointer}}.saved{{font-size:11px;color:var(--ok)}}
 body.readonly .act,body.readonly textarea:placeholder-shown{{display:none}}</style></head><body>
-<div class="bar">{select("pillars", _keys("pillars"))}{select("stories", _keys("stories"))}{select("audiences", _keys("audiences"))}{select("surfaces", _keys("surfaces"))}{select("category", list(CATEGORIES))}
+<div class="bar"><select data-f="source"><option value="">Drive and Chat</option><option value="drive">Drive</option><option value="chat">Chat</option></select>{select("pillars", _keys("pillars"))}{select("stories", _keys("stories"))}{select("audiences", _keys("audiences"))}{select("surfaces", _keys("surfaces"))}{select("category", list(CATEGORIES))}
 {num("fit", "fit", 1)}{num("world", "world", 1)}
 <label><input type="checkbox" id="usable"> usable only</label>
 <label><input type="checkbox" id="nocall"> skip {esc(CALL_LABEL)}</label>
 <select id="show"><option value="active">not rejected</option><option value="keep">kept</option><option value="reject">rejected</option><option value="note">with a note</option><option value="all">all</option></select>
-<input id="q" placeholder="search" size="18"><span id="n"></span></div>
+<input id="q" placeholder="search" size="18"><span id="n"></span><a class="act" href="/cleanup">Cleanup: copies and near-identical shots →</a></div>
 <div class="grid">{''.join(cards)}</div>
 <p style="text-align:center"><button id="more" style="font-size:14px;padding:8px 16px;cursor:pointer"></button></p>
 <script>
@@ -749,6 +768,8 @@ def cmd_serve(cfg, args):
             path = self.path.split("?")[0]
             if path in ("/", "/index.html"):
                 return self._send(200, render_page(open_db(cfg), lib))
+            if path == "/cleanup":
+                return self._send(200, render_cleanup(open_db(cfg), lib, bool(cfg.get("allow_drive_trash"))))
             from urllib.parse import unquote
             target = (lib / unquote(path.lstrip("/"))).resolve()
             if lib not in target.parents or not target.is_file() or target.suffix.lower() != ".jpg":
@@ -767,6 +788,11 @@ def cmd_serve(cfg, args):
                 now = dt.datetime.now().isoformat(timespec="seconds")
                 if self.path == "/api/decide" and body.get("decision") in ("keep", "reject", ""):
                     db.execute("UPDATE photos SET decision=? WHERE id=?", (body["decision"] or None, body["id"]))
+                elif self.path == "/api/trash":
+                    try:
+                        trash_photo(cfg, db, body["id"], undo=bool(body.get("undo")))
+                    except (PermissionError, NeedsSignIn) as e:
+                        return self._send(409, str(e), "text/plain")
                 elif self.path == "/api/note":
                     note = (body.get("note") or "").strip()[:4000]
                     db.execute("UPDATE photos SET note=?, note_at=? WHERE id=?", (note or None, now if note else None, body["id"]))
@@ -808,9 +834,261 @@ def cmd_export(cfg, args):
     print(f"export: {out}  ({', '.join(f'{s} {n}' for s, n in counts)})")
 
 
+# ---------------------------------------------------------------- cleanup: copies and near-identical shots
+
+def cmd_similar(cfg, args):
+    """Group the library's near-identical shots (same moment, a pose apart) by their 256-bit
+    difference hash, and fetch owner, size and bin rights for every Drive copy that could go."""
+    db = open_db(cfg)
+    # binned photos stay in their group (never as its keeper), so the Cleanup page can still undo them
+    rows = db.execute("SELECT id, ahash FROM photos WHERE status='tagged' AND ahash IS NOT NULL").fetchall()
+    hashes = [int(r["ahash"], 2) for r in rows]
+    ones = [bin(h).count("1") for h in hashes]
+    limit = int(cfg["similar_max_distance"])
+    parent = list(range(len(rows)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    order = sorted(range(len(rows)), key=lambda i: ones[i])  # two hashes differ by at least their bit-count gap
+    for a, i in enumerate(order):
+        for j in order[a + 1:]:
+            if ones[j] - ones[i] > limit:
+                break
+            if bin(hashes[i] ^ hashes[j]).count("1") <= limit:
+                parent[root(i)] = root(j)
+    groups = {}
+    for i in range(len(rows)):
+        groups.setdefault(root(i), []).append(rows[i]["id"])
+    db.execute("UPDATE photos SET similar_group=NULL")
+    for members in groups.values():
+        if len(members) > 1:
+            gid = min(members)
+            db.executemany("UPDATE photos SET similar_group=? WHERE id=?", [(gid, m) for m in members])
+    db.commit()
+    n_groups = sum(len(m) > 1 for m in groups.values())
+
+    # owner, size and bin rights, for Drive copies not yet looked up
+    need = db.execute("SELECT id, file_id, account FROM photos WHERE source='drive' AND trashed_at IS NULL "
+                      "AND size_bytes IS NULL AND (status='duplicate' OR similar_group IS NOT NULL)").fetchall()
+    cache = {}
+    for r in need:
+        user = acting_user(cfg, r["account"])
+        cache.setdefault(user, service(cfg, "drive", "v3", DRIVE_SCOPES, user))
+        try:
+            f = run(cache[user].files().get(
+                fileId=r["file_id"], supportsAllDrives=True,
+                fields="size, quotaBytesUsed, trashed, owners(emailAddress), driveId, capabilities(canTrash)"))
+        except Exception as e:
+            if "404" in str(e) or "notFound" in str(e):
+                db.execute("UPDATE photos SET trashed_at=? WHERE id=?", ("gone", r["id"]))
+            continue
+        owner = "shared drive" if f.get("driveId") else ((f.get("owners") or [{}])[0].get("emailAddress") or "")
+        db.execute("UPDATE photos SET owner=?, can_trash=?, size_bytes=?, trashed_at=? WHERE id=?",
+                   (owner, int(bool(f.get("capabilities", {}).get("canTrash"))),
+                    int(f.get("quotaBytesUsed") or f.get("size") or 0),
+                    "outside the app" if f.get("trashed") else None, r["id"]))
+    db.commit()
+    plan = cleanup_plan(db)
+    spare = [s for g in plan for s in g["spares"] if s["source"] == "drive"]
+    print(f"similar: {n_groups} groups of near-identical shots, {sum(g['kind'] == 'copies' for g in plan)} "
+          f"photos with exact copies; {len(spare)} spare Drive copies, "
+          f"{sum(s['size_bytes'] or 0 for s in spare) / 1e6:.0f} MB")
+
+
+def rank(r):
+    """The copy to keep: one you marked Keep, then the best read, then Drive over Chat, then pixels."""
+    return ((r["decision"] == "keep"), r["global_read"] or 0, r["brand_fit"] or 0, r["quality"] or 0,
+            r["source"] == "drive", (r["width"] or 0) * (r["height"] or 0))
+
+
+def cleanup_plan(db):
+    """Groups to clean up. A group's keepers are every photo you marked Keep, or else its best one.
+    Exact copies (status 'duplicate') follow their original: they are spares whatever happens.
+    Each spare carries why it can or cannot go to the bin from here."""
+    rows = {r["id"]: dict(r) for r in db.execute(
+        "SELECT * FROM photos WHERE trashed_at IS NULL AND (similar_group IS NOT NULL OR status='duplicate' "
+        "OR id IN (SELECT duplicate_of FROM photos WHERE status='duplicate'))")}
+    trashed = {r["id"]: dict(r) for r in db.execute(
+        "SELECT * FROM photos WHERE trashed_at IS NOT NULL AND trashed_at NOT IN ('gone', 'outside the app')")}
+    copies = {}
+    for r in list(rows.values()) + list(trashed.values()):
+        if r["status"] == "duplicate" and r["duplicate_of"]:
+            copies.setdefault(r["duplicate_of"], []).append(r)
+    plan, seen = [], set()
+    by_group = {}
+    for r in rows.values():
+        if r["similar_group"] and r["status"] == "tagged":
+            by_group.setdefault(r["similar_group"], []).append(r)
+    for r in trashed.values():  # still shown in their group, with Undo
+        if r["similar_group"] and r["status"] == "tagged" and r["similar_group"] in by_group:
+            by_group[r["similar_group"]].append(r)
+    for gid, members in by_group.items():
+        live = [m for m in members if not m["trashed_at"]]
+        if not live:
+            continue
+        keep = [m for m in live if m["decision"] == "keep"] or [max(live, key=rank)]
+        keep_ids = {m["id"] for m in keep}
+        spares = [m for m in members if m["id"] not in keep_ids]
+        for m in members:
+            spares += copies.get(m["id"], [])
+            seen.add(m["id"])
+        plan.append({"kind": "similar", "id": gid, "keep": keep, "spares": spares})
+    for oid, cs in copies.items():
+        if oid in seen or oid not in rows:
+            continue
+        plan.append({"kind": "copies", "id": oid, "keep": [rows[oid]], "spares": cs})
+    me = None
+    for g in plan:
+        g["keeper_in_drive"] = any(k["source"] == "drive" for k in g["keep"])
+        for s in g["spares"]:
+            s["why_not"] = ("in Chat: only its sender can remove it" if s["source"] != "drive"
+                            else "" if s["can_trash"] else
+                            ("not looked up yet: run `similar`" if s["can_trash"] is None else
+                             f"owned by {(s['owner'] or 'someone else').split('@')[0]}: only they can bin it"))
+        g["bytes"] = sum((s["size_bytes"] or 0) for s in g["spares"] if not s["why_not"] and not s["trashed_at"])
+    plan.sort(key=lambda g: -g["bytes"])
+    return plan
+
+
+def spare_status(db, photo_id):
+    """Why this photo may (or may not) go to the bin, decided afresh from the catalog."""
+    for g in cleanup_plan(db):
+        for s in g["spares"]:
+            if s["id"] == photo_id:
+                return s["why_not"] or None
+    return "not a spare copy: it is the one kept in its group"
+
+
+def render_cleanup(db, lib, allow_trash):
+    plan = cleanup_plan(db)
+    esc = lambda x: html.escape(str(x) if x is not None else "")
+    mb = lambda b: f"{(b or 0) / 1e6:.1f} MB"
+    rel = lambda r: os.path.relpath(r["local_path"], lib) if r.get("local_path") else ""
+    binnable = [s for g in plan for s in g["spares"] if not s["why_not"] and not s["trashed_at"]]
+    others = [s for g in plan for s in g["spares"] if s["source"] == "drive" and s["why_not"] and not s["trashed_at"]]
+    binned = db.execute("SELECT COUNT(*), SUM(size_bytes) FROM photos WHERE trashed_at IS NOT NULL "
+                        "AND trashed_at NOT IN ('gone', 'outside the app')").fetchone()
+    by_owner = {}
+    for s in others:
+        by_owner[s["why_not"]] = by_owner.get(s["why_not"], 0) + 1
+
+    def card(r, keeper, img_from=None):
+        src = rel(img_from or r)
+        where = ("Drive · " if r["source"] == "drive" else "Chat · ") + (r["folder"] or r["place"] or "")
+        link = r["link"] if r["source"] == "drive" else ""
+        if keeper:
+            act = '<p class="keep">Kept</p>'
+        elif r["trashed_at"]:
+            act = (f'<p class="gone">In Drive\'s bin · <button data-a="undo">Undo</button></p>')
+        elif r["why_not"]:
+            act = f'<p class="why">{esc(r["why_not"])}</p>'
+        elif allow_trash:
+            act = f'<p><button data-a="trash">Move to Drive bin</button> <span class="sz">{mb(r["size_bytes"])}</span></p>'
+        else:
+            act = f'<p class="why">Binning is off: set "allow_drive_trash": true · {mb(r["size_bytes"])}</p>'
+        alsokeep = ('' if keeper or r["status"] != "tagged" or r["trashed_at"]
+                    else '<button data-a="keep" class="alt">Keep this too</button>')
+        unkeep = ('<button data-a="unkeep" class="alt">Not this one</button>'
+                  if keeper and r["decision"] == "keep" else '')
+        return (f'<figure id="{esc(r["id"])}" class="{"k" if keeper else "s"}{" t" if r["trashed_at"] else ""}">'
+                + (f'<img loading="lazy" src="{esc(src)}">' if src else '<div class="noimg">same picture as the kept one</div>')
+                + f'<figcaption>{act}<small>{esc(where)}<br>{esc(r["name"])} · {(r["created"] or "")[:10]}'
+                + (f' · world {r["global_read"]} fit {r["brand_fit"]}' if r["global_read"] else '')
+                + (f'<br><a href="{esc(link)}" target="_blank">Open in Drive</a>' if link else '')
+                + f'</small>{alsokeep}{unkeep}</figcaption></figure>')
+
+    sections = []
+    for g in plan:
+        head = ("Exact copies" if g["kind"] == "copies" else "Near-identical shots")
+        warn = "" if g["keeper_in_drive"] else '<p class="why">The kept photo is in Chat: binning the Drive copies leaves it only there.</p>'
+        cards = [card(k, True) for k in g["keep"]]
+        for s in g["spares"]:
+            img = None
+            if s["status"] == "duplicate":
+                img = next((k for k in g["keep"] if k["id"] == s["duplicate_of"]), None) or g["keep"][0]
+            cards.append(card(s, False, img))
+        can = sum(1 for s in g["spares"] if not s["why_not"] and not s["trashed_at"])
+        allbtn = (f' <button data-all="{esc(g["id"])}">Move all {can} to the bin</button>'
+                  if allow_trash and can > 1 else "")
+        sections.append(f'<section data-can="{int(can > 0)}"><h3>{head} · {len(g["spares"])} spare · '
+                        f'{mb(g["bytes"])} you can free{allbtn}</h3>{warn}<div class="row">{"".join(cards)}</div></section>')
+
+    owners = "".join(f"<li>{esc(k)}: {v}</li>" for k, v in sorted(by_owner.items(), key=lambda x: -x[1]))
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Photo Library · Cleanup</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>:root{{--bg:#fafafa;--card:#fff;--line:#ddd;--ink:#222;--soft:#555;--warn:#a33;--ok:#1d6b3a}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#161616;--card:#222;--line:#333;--ink:#ddd;--soft:#aaa;--warn:#e88;--ok:#7c7}}}}
+body{{font:14px system-ui;margin:16px;background:var(--bg);color:var(--ink)}}a{{color:inherit}}
+section{{border-top:1px solid var(--line);padding:8px 0 16px}}h3{{font-size:14px;margin:4px 0 8px}}
+.row{{display:flex;gap:10px;overflow-x:auto}}figure{{margin:0;flex:0 0 220px;background:var(--card);border:1px solid var(--line);border-radius:6px;overflow:hidden}}
+figure.k{{outline:2px solid var(--ok)}}figure.t{{opacity:.45}}img,.noimg{{width:100%;aspect-ratio:4/3;object-fit:cover;display:block}}
+.noimg{{display:flex;align-items:center;justify-content:center;color:var(--soft);font-size:12px}}
+figcaption{{padding:6px 8px;line-height:1.4}}figcaption p{{margin:2px 0 4px}}small{{color:var(--soft);font-size:12px;word-break:break-word}}
+.keep{{color:var(--ok);font-weight:600}}.why{{color:var(--warn);font-size:12px}}.gone{{font-size:12px}}.sz{{color:var(--soft);font-size:12px}}
+button{{cursor:pointer;font-size:12px}}button.alt{{margin-top:4px;margin-right:4px}}.bar{{position:sticky;top:0;background:var(--bg);padding:8px 0;z-index:1}}</style></head><body>
+<p><a href="/">← Library</a></p>
+<h2>Cleanup</h2>
+<p>{len(binnable)} spare Drive copies you can move to the bin ({mb(sum(s["size_bytes"] or 0 for s in binnable))}).
+Binned so far: {binned[0]} ({mb(binned[1])}). Drive keeps binned files for 30 days; Undo here, or restore them in Drive.</p>
+<p>The green photo in each group is kept: the one you marked Keep, otherwise the best read. Use <b>Keep this too</b> when a spare is a different picture.
+Nothing goes to the bin until you click.</p>
+{f"<details><summary>{len(others)} spare Drive copies belong to others</summary><ul>{owners}</ul></details>" if others else ""}
+<div class="bar"><label><input type="checkbox" id="mine" checked> only groups with something I can bin</label> <span id="n"></span></div>
+{"".join(sections)}
+<script>
+const f=()=>{{let n=0;document.querySelectorAll('section').forEach(s=>{{const on=!mine.checked||s.dataset.can=='1';s.style.display=on?'':'none';n+=on}});
+document.getElementById('n').textContent=n+' groups'}};mine.oninput=f;f();
+const post=(path,body)=>fetch(path,{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}})
+ .then(async r=>{{if(!r.ok)throw new Error(await r.text());return r}});
+const act=(id,a)=>a=='keep'||a=='unkeep'?post('/api/decide',{{id,decision:a=='keep'?'keep':''}}):post('/api/trash',{{id,undo:a=='undo'}});
+document.querySelectorAll('figure button').forEach(b=>b.onclick=()=>{{b.disabled=true;
+ act(b.closest('figure').id,b.dataset.a).then(()=>location.reload()).catch(e=>{{alert(e.message);b.disabled=false}})}});
+document.querySelectorAll('button[data-all]').forEach(b=>b.onclick=async()=>{{b.disabled=true;
+ for(const x of b.closest('section').querySelectorAll('button[data-a=trash]')){{
+  try{{await act(x.closest('figure').id,'trash')}}catch(e){{alert(e.message);break}}}}
+ location.reload()}});
+</script></body></html>"""
+
+
+def trash_photo(cfg, db, photo_id, undo=False):
+    """Move one spare Drive copy to Drive's bin, or take it back out. Refuses anything that is
+    not a spare by the catalog's own reckoning at this moment."""
+    if not cfg.get("allow_drive_trash"):
+        raise PermissionError('Binning is off. Set "allow_drive_trash": true in the config.')
+    r = db.execute("SELECT * FROM photos WHERE id=?", (photo_id,)).fetchone()
+    if not r or r["source"] != "drive":
+        raise PermissionError("Only Drive photos can be binned from here.")
+    if not undo:
+        if r["trashed_at"]:
+            raise PermissionError("Already in the bin.")
+        why = spare_status(db, photo_id)
+        if why:
+            raise PermissionError(f"Not binned: {why}.")
+    elif r["trashed_at"] in (None, "gone", "outside the app"):
+        raise PermissionError("This one was not binned from here.")
+    drive = service(cfg, "drive", "v3", DRIVE_TRASH_SCOPES, acting_user(cfg, r["account"]), interactive=False)
+    run(drive.files().update(fileId=r["file_id"], body={"trashed": not undo}, supportsAllDrives=True, fields="id, trashed"))
+    db.execute("UPDATE photos SET trashed_at=? WHERE id=?",
+               (None if undo else dt.datetime.now().isoformat(timespec="seconds"), photo_id))
+    db.commit()
+
+
+def cmd_signin(cfg, args):
+    """Sign in once more, in a browser, to add write access to Drive for the bin button."""
+    if cfg.get("auth", {}).get("mode") == "service_account":
+        sys.exit("Service-account mode: add the scope https://www.googleapis.com/auth/drive to the delegation instead.")
+    scopes = DRIVE_TRASH_SCOPES if cfg.get("allow_drive_trash") else []
+    credentials(cfg, scopes)
+    print("signin: done" + (", with write access to Drive for the bin button" if scopes else ""))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["scan", "tag", "gallery", "export", "run", "serve", "notes"])
+    p.add_argument("command", choices=["scan", "tag", "gallery", "export", "run", "serve", "notes", "similar", "signin"])
     p.add_argument("--config", default=str(HERE / "config.json"))
     p.add_argument("--limit", type=int, default=0, help="stop after this many images (for a trial)")
     p.add_argument("--sample", action="store_true", help="tag a random spread instead of the usual order")
@@ -818,8 +1096,8 @@ def main():
     cfg = load_config(args.config)
     load_brand(cfg.get("brand_file", "brand.json"))
     steps = {"scan": [cmd_scan], "tag": [cmd_tag], "gallery": [cmd_gallery], "export": [cmd_export],
-             "run": [cmd_scan, cmd_tag, cmd_gallery, cmd_export], "serve": [cmd_serve],
-             "notes": [cmd_notes]}[args.command]
+             "run": [cmd_scan, cmd_tag, cmd_similar, cmd_gallery, cmd_export], "serve": [cmd_serve],
+             "notes": [cmd_notes], "similar": [cmd_similar], "signin": [cmd_signin]}[args.command]
     for step in steps:
         step(cfg, args)
 

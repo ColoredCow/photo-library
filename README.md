@@ -4,7 +4,7 @@ Your company already has the photos its website, careers page and posts need. Th
 
 Photo Library finds those photos and has Gemini read each one against what your company is about: which of your stories it could illustrate, who it speaks to, where it could go, what must keep it out, and whether it meets the standard your buyers expect. When a photo falls short, it says how to reshoot it and what to fix in the space. You then go through the library in a small local app: keep, reject, and write a note on any photo.
 
-It reads only. Nothing in Drive or Chat is moved, copied, shared or deleted.
+It reads only. Nothing in Drive or Chat is moved, copied, shared or deleted, unless you turn on one opt-in button for clearing spare copies out of Drive (see *Cleanup*).
 
 Built by [ColoredCow](https://coloredcow.com), which runs it on its own photos. It is early and plain, but complete: you can run it for your company today. Where it is going is in [ROADMAP.md](ROADMAP.md).
 
@@ -13,7 +13,8 @@ Built by [ColoredCow](https://coloredcow.com), which runs it on its own photos. 
 1. **`scan`** lists every image in the Drive folders and Chat spaces you point it at, reading details only.
 2. **`tag`** downloads each new image, shrinks it to 1600px, and asks Gemini to fill in the tags your brand file defines. Exact and near duplicates are tagged once.
 3. **`serve`** opens the library at http://localhost:8765: filter by story, audience, surface, category, fit and buyer standard; keep, reject or note any photo; read the reshoot advice.
-4. **`export`** writes `catalog.csv`; **`gallery`** writes a read-only `gallery.html` snapshot; **`notes`** prints every photo you kept, rejected or noted, with its path, so an AI assistant can read your notes beside the images.
+4. **`similar`** groups exact copies and near-identical shots (the same moment, a pose apart) and looks up who owns each spare Drive copy and how big it is. The app's **Cleanup** page shows each group with the copy to keep, the best one unless you marked another Keep.
+5. **`export`** writes `catalog.csv`; **`gallery`** writes a read-only `gallery.html` snapshot; **`notes`** prints every photo you kept, rejected or noted, with its path, so an AI assistant can read your notes beside the images.
 
 Everything about your company lives in one file, `brand.json`: who you are, your photo categories and places, your content pillars and stories, audiences, surfaces, guardrails, and the standard buyer-facing images must meet. The script holds only method. Start from [`brand.example.json`](brand.example.json).
 
@@ -64,6 +65,18 @@ python3 photo_library.py serve
 ```
 
 Then run `python3 photo_library.py run` daily (cron or launchd) until the backlog clears; it is incremental and stops cleanly when the day's free limit is used.
+
+## Cleanup
+
+The Cleanup page (http://localhost:8765/cleanup) lists every group of copies and near-identical shots, biggest savings first. One photo in each group is kept: the one you marked **Keep**, otherwise the one Gemini read best, Drive over Chat when they tie. **Keep this too** protects a photo that is a different picture after all.
+
+To bin spares from the page, set `"allow_drive_trash": true` in `config.json` and sign in once more for write access to Drive:
+
+```bash
+python3 photo_library.py signin
+```
+
+Each spare then gets a **Move to Drive bin** button. Nothing is binned until you click, the kept photo can never be binned, and binned files stay in Drive's bin for 30 days: **Undo** on the page, or restore in Drive. Only files you can bin get a button. Files other people own are listed by owner, because only they can bin them, and Chat photos stay, because only their sender can remove them. Similarity is judged on a 256-bit difference hash; `similar_max_distance` (default 40) sets how alike two photos must be, and above about 40 unrelated photos start to pair.
 
 ## Privacy
 

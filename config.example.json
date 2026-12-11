@@ -38,5 +38,7 @@
       "image/webp"
     ]
   },
-  "tag_last": []
+  "tag_last": [],
+  "similar_max_distance": 40,
+  "allow_drive_trash": false
 }
