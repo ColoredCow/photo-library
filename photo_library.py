@@ -199,7 +199,7 @@ def open_db(cfg):
     for col in ("pillars", "stories", "audiences", "surfaces", "flags", "brand_fit INTEGER", "story_hook", "folder",
                 "global_read INTEGER", "global_issues", "reshoot", "setting_fixes", "crop_rescue",
                 "decision", "note", "note_at", "similar_group", "owner", "can_trash INTEGER",
-                "size_bytes INTEGER", "trashed_at"):
+                "size_bytes INTEGER", "trashed_at", "manual_group"):
         if col.split()[0] not in have:
             db.execute(f"ALTER TABLE photos ADD COLUMN {col}")
     return db
@@ -629,9 +629,9 @@ def cmd_tag(cfg, args):
 
 # ---------------------------------------------------------------- gallery and export
 
-def render_page(db, lib):
-    """The library page. Opened from the local app it can keep, reject and take notes; opened
-    as a file it is read-only."""
+def render_page(db, lib, allow_trash=False):
+    """The library page. Opened from the local app it can keep, reject and take notes, mark
+    photos as the same picture and bin Drive photos; opened as a file it is read-only."""
     # Also shows photos tagged under an earlier version of the tags and waiting to be re-tagged,
     # marked as such, so a change to the tags never hides photos already seen.
     rows = db.execute("SELECT * FROM photos WHERE trashed_at IS NULL AND (status='tagged' OR (status='new' "
@@ -639,6 +639,13 @@ def render_page(db, lib):
                       "ORDER BY (decision='keep') DESC, (status='tagged') DESC, usable DESC, global_read DESC, brand_fit DESC, "
                       "authenticity DESC").fetchall()
     esc = lambda x: html.escape(str(x) if x is not None else "")
+    role = {}  # where each photo stands among copies and near-identical shots
+    for g in cleanup_plan(db):
+        size = len(g["keep"]) + sum(1 for x in g["spares"] if not x["trashed_at"])
+        for k in g["keep"]:
+            role[k["id"]] = f'Kept · {size} alike · <a href="/cleanup">Cleanup</a>'
+        for x in g["spares"]:
+            role[x["id"]] = "Spare: a better copy is kept" + (f" ({esc(x['why_not'])})" if x["why_not"] else "")
     cards = []
     for r in rows:
         rel = os.path.relpath(r["local_path"], lib)
@@ -664,14 +671,19 @@ def render_page(db, lib):
                       + (f'<p><b>Rescue this one:</b> {esc(r["crop_rescue"])}</p>' if r["crop_rescue"] else "")
                       + "</details>")
         cards.append(
-            f'<figure id="{esc(r["id"])}" {attrs} data-source="{esc(r["source"])}" data-usable="{r["usable"]}" data-fit="{r["brand_fit"] or 0}" '
+            f'<figure id="{esc(r["id"])}" {attrs} data-source="{esc(r["source"])}" data-spare="{int(role.get(r["id"], "").startswith("Spare"))}" data-usable="{r["usable"]}" data-fit="{r["brand_fit"] or 0}" '
             f'data-global="{r["global_read"] or 0}" data-call="{int(bool(set(flags) & CALL_FLAGS))}" '
             f'data-pending="{int(pending)}" data-decision="{esc(r["decision"])}" data-hasnote="{int(bool(r["note"]))}" data-text="{esc(text)}">'
             f'<a href="{esc(link or rel)}" target="_blank"><img loading="lazy" src="{esc(rel)}" alt="{esc(r["alt_text"])}"></a>'
-            f'<figcaption><div class="act"><button data-d="keep" title="Keep">★ Keep</button>'
+            f'<figcaption><div class="act"><label class="pick" title="Select, to mark photos as the same picture">'
+            f'<input type="checkbox"></label><button data-d="keep" title="Keep">★ Keep</button>'
             f'<button data-d="reject" title="Reject: hide from the library">✕ Reject</button>'
-            f'<button data-d="" class="restore" title="Undo">Undo</button></div>'
-            f'<b>fit {r["brand_fit"] or "-"} · world {r["global_read"] or "-"}</b> · q{r["quality"]} a{r["authenticity"]} · {(r["created"] or "")[:10]}'
+            f'<button data-d="" class="restore" title="Undo">Undo</button>'
+            + (f'<button class="bin" title="Move to Drive’s bin (undo within 30 days)">Bin</button>'
+               if allow_trash and r["source"] == "drive" else "")
+            + '</div>'
+            + (f'<p class="grp">{role[r["id"]]}</p>' if r["id"] in role else "")
+            + f'<b>fit {r["brand_fit"] or "-"} · world {r["global_read"] or "-"}</b> · q{r["quality"]} a{r["authenticity"]} · {(r["created"] or "")[:10]}'
             + ('<p class="pending">Earlier tags: waiting to be re-tagged with the brand and world-class read</p>' if pending else "")
             + (f'<p class="hook">{esc(r["story_hook"])}</p>' if r["story_hook"] else "")
             + f'<p>{esc(r["description"])}</p>'
@@ -706,7 +718,10 @@ figcaption p{{margin:4px 0}}.hook{{font-style:italic}}.pending{{font-size:12px;c
 details{{margin:6px 0;font-size:13px}}summary{{cursor:pointer;color:var(--soft)}}
 textarea{{width:100%;box-sizing:border-box;margin-top:6px;min-height:44px;font:13px system-ui;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:4px}}
 .act{{display:flex;gap:6px;margin-bottom:6px}}.act button{{font-size:12px;cursor:pointer}}.saved{{font-size:11px;color:var(--ok)}}
-body.readonly .act,body.readonly textarea:placeholder-shown{{display:none}}</style></head><body>
+.grp{{font-size:12px;color:var(--soft)}}.pick{{margin-right:auto}}.bin{{color:var(--warn)}}figure.chosen{{outline:3px solid #2a6fd6}}
+figure.binned{{opacity:.35}}#selbar{{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);padding:10px 16px;display:none;gap:8px;align-items:center;z-index:2}}
+#selbar button{{font-size:13px;cursor:pointer}}body{{padding-bottom:60px}}
+body.readonly .act,body.readonly textarea:placeholder-shown,body.readonly #selbar{{display:none!important}}</style></head><body>
 <div class="bar"><select data-f="source"><option value="">Drive and Chat</option><option value="drive">Drive</option><option value="chat">Chat</option></select>{select("pillars", _keys("pillars"))}{select("stories", _keys("stories"))}{select("audiences", _keys("audiences"))}{select("surfaces", _keys("surfaces"))}{select("category", list(CATEGORIES))}
 {num("fit", "fit", 1)}{num("world", "world", 1)}
 <label><input type="checkbox" id="usable"> usable only</label>
@@ -714,11 +729,21 @@ body.readonly .act,body.readonly textarea:placeholder-shown{{display:none}}</sty
 <select id="show"><option value="active">not rejected</option><option value="keep">kept</option><option value="reject">rejected</option><option value="note">with a note</option><option value="all">all</option></select>
 <input id="q" placeholder="search" size="18"><span id="n"></span><a class="act" href="/cleanup">Cleanup: copies and near-identical shots →</a></div>
 <div class="grid">{''.join(cards)}</div>
+<div id="selbar"><b id="seln"></b>
+<button id="same" title="Group them; the one marked Keep, or else the best, is kept">Same picture</button>
+{'<button id="samebin" title="Group them, keep one, bin the rest of the selection">Same picture: keep one, bin the rest</button>' if allow_trash else ''}
+<span class="tags">★ Keep the one you want first, or the best is kept.</span><button id="clearsel">Clear</button></div>
 <p style="text-align:center"><button id="more" style="font-size:14px;padding:8px 16px;cursor:pointer"></button></p>
 <script>
 const live=location.protocol.startsWith('http'); if(!live) document.body.classList.add('readonly');
 const sel=[...document.querySelectorAll('select[data-f]')];
-const PAGE=60;let limit=PAGE;
+const ctl=[...sel,fit,world,usable,nocall,show,q];
+const keyOf=c=>c.id||c.dataset.f;
+const saved=JSON.parse(sessionStorage.libState||'null');delete sessionStorage.libState;
+if(saved)ctl.forEach(c=>{{const v=saved.v[keyOf(c)];if(v!==undefined)c.type=='checkbox'?c.checked=v:c.value=v}});
+const reload=()=>{{const v={{}};ctl.forEach(c=>v[keyOf(c)]=c.type=='checkbox'?c.checked:c.value);
+ sessionStorage.libState=JSON.stringify({{v,limit,y:scrollY}});location.reload()}};
+const PAGE=60;let limit=saved?saved.limit:PAGE;
 const f=()=>{{let t=q.value.toLowerCase(),n=0;
 document.querySelectorAll('figure').forEach(e=>{{const d=e.dataset;
 let s=sel.every(x=>!x.value||(d[x.dataset.f]||'').split(', ').includes(x.value))
@@ -728,13 +753,31 @@ let s=sel.every(x=>!x.value||(d[x.dataset.f]||'').split(', ').includes(x.value))
 document.getElementById('n').textContent=Math.min(n,limit)+' of '+n+' photos';
 more.style.display=n>limit?'':'none';more.textContent='Show '+Math.min(PAGE,n-limit)+' more'}};
 [...sel,fit,world,usable,nocall,show,q].forEach(e=>e.oninput=()=>{{limit=PAGE;f()}});
-more.onclick=()=>{{limit+=PAGE;f()}};f();
+more.onclick=()=>{{limit+=PAGE;f()}};f();if(saved)scrollTo(0,saved.y);
 const post=(path,body)=>fetch(path,{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}}).then(r=>{{if(!r.ok)throw r;return r}});
 document.querySelectorAll('figure').forEach(e=>{{
  e.querySelectorAll('.act button').forEach(b=>b.onclick=()=>post('/api/decide',{{id:e.id,decision:b.dataset.d}}).then(()=>{{e.dataset.decision=b.dataset.d;f()}}).catch(()=>alert('Not saved: is the app running?')));
+ const pk=e.querySelector('.pick input');pk.onchange=()=>{{e.classList.toggle('chosen',pk.checked);bar()}};
+ const bn=e.querySelector('.bin');if(bn)bn.onclick=()=>{{
+  if(e.dataset.spare!='1'&&!confirm('No better copy of this photo is kept in the library. Move it to Drive’s bin anyway? (You can restore it from the bin for 30 days.)'))return;
+  bn.disabled=true;bn.textContent='Binning… (first time: approve on the Google page)';
+  post('/api/trash',{{id:e.id,any:true}}).then(()=>{{e.classList.add('binned');bn.textContent='Undo';bn.disabled=false;
+   bn.onclick=()=>post('/api/trash',{{id:e.id,undo:true}}).then(reload).catch(x=>x.text().then(alert))}})
+  .catch(x=>{{(x.text?x.text():Promise.resolve(String(x))).then(alert);bn.disabled=false;bn.textContent='Bin'}})}};
  const ta=e.querySelector('textarea'),ok=e.querySelector('.saved');
  ta.onchange=()=>post('/api/note',{{id:e.id,note:ta.value}}).then(()=>{{e.dataset.hasnote=ta.value.trim()?'1':'0';ok.textContent='saved';setTimeout(()=>ok.textContent='',1500)}}).catch(()=>ok.textContent='not saved');
 }});
+const chosen=()=>[...document.querySelectorAll('figure.chosen')].map(e=>e.id);
+const bar=()=>{{const n=chosen().length;selbar.style.display=n?'flex':'none';seln.textContent=n+' selected'}};
+clearsel.onclick=()=>{{document.querySelectorAll('figure.chosen').forEach(e=>{{e.classList.remove('chosen');e.querySelector('.pick input').checked=false}});bar()}};
+const group=binIt=>{{const ids=chosen();if(ids.length<2)return alert('Select at least two photos.');
+ if(binIt&&!confirm('Keep one of these '+ids.length+' photos and move the other selected ones you own to Drive’s bin?'))return;
+ seln.textContent=binIt?'Binning… (first time: approve on the Google page)':'Saving…';
+ post('/api/group',{{ids,bin_spares:binIt}}).then(r=>r.json()).then(o=>{{
+  if(o.not_binned&&o.not_binned.length)alert(o.binned.length+' binned. Not binned: '+o.not_binned.map(x=>x.why).join('; '));
+  reload()}}).catch(x=>{{(x.text?x.text():Promise.resolve(String(x))).then(alert);bar()}})}};
+same.onclick=()=>group(false);
+if(window.samebin)samebin.onclick=()=>group(true);
 </script></body></html>"""
 
 
@@ -767,7 +810,7 @@ def cmd_serve(cfg, args):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path in ("/", "/index.html"):
-                return self._send(200, render_page(open_db(cfg), lib))
+                return self._send(200, render_page(open_db(cfg), lib, bool(cfg.get("allow_drive_trash"))))
             if path == "/cleanup":
                 return self._send(200, render_cleanup(open_db(cfg), lib, bool(cfg.get("allow_drive_trash"))))
             from urllib.parse import unquote
@@ -783,6 +826,16 @@ def cmd_serve(cfg, args):
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
                 db = open_db(cfg)
+                if self.path == "/api/group":
+                    try:
+                        try:
+                            out = group_photos(cfg, db, body.get("ids") or [], bool(body.get("bin_spares")))
+                        except NeedsSignIn:
+                            credentials(cfg, DRIVE_TRASH_SCOPES)
+                            out = group_photos(cfg, db, body.get("ids") or [], bool(body.get("bin_spares")))
+                    except PermissionError as e:
+                        return self._send(409, str(e), "text/plain")
+                    return self._send(200, json.dumps(out), "application/json")
                 if not db.execute("SELECT 1 FROM photos WHERE id=?", (body.get("id"),)).fetchone():
                     return self._send(404, "no such photo", "text/plain")
                 now = dt.datetime.now().isoformat(timespec="seconds")
@@ -791,11 +844,11 @@ def cmd_serve(cfg, args):
                 elif self.path == "/api/trash":
                     try:
                         try:
-                            trash_photo(cfg, db, body["id"], undo=bool(body.get("undo")))
+                            trash_photo(cfg, db, body["id"], undo=bool(body.get("undo")), any_photo=bool(body.get("any")))
                         except NeedsSignIn:
                             # first bin: open Google's approval page in the browser, wait for it, then bin
                             credentials(cfg, DRIVE_TRASH_SCOPES)
-                            trash_photo(cfg, db, body["id"], undo=bool(body.get("undo")))
+                            trash_photo(cfg, db, body["id"], undo=bool(body.get("undo")), any_photo=bool(body.get("any")))
                     except (PermissionError, NeedsSignIn) as e:
                         return self._send(409, str(e), "text/plain")
                 elif self.path == "/api/note":
@@ -846,9 +899,10 @@ def cmd_similar(cfg, args):
     difference hash, and fetch owner, size and bin rights for every Drive copy that could go."""
     db = open_db(cfg)
     # binned photos stay in their group (never as its keeper), so the Cleanup page can still undo them
-    rows = db.execute("SELECT id, ahash FROM photos WHERE status='tagged' AND ahash IS NOT NULL").fetchall()
-    hashes = [int(r["ahash"], 2) for r in rows]
-    ones = [bin(h).count("1") for h in hashes]
+    rows = db.execute("SELECT id, ahash, manual_group FROM photos WHERE status='tagged' "
+                      "AND (ahash IS NOT NULL OR manual_group IS NOT NULL)").fetchall()
+    hashes = [int(r["ahash"], 2) if r["ahash"] else None for r in rows]
+    ones = [bin(h).count("1") if h is not None else -999 for h in hashes]
     limit = int(cfg["similar_max_distance"])
     parent = list(range(len(rows)))
 
@@ -858,13 +912,21 @@ def cmd_similar(cfg, args):
             i = parent[i]
         return i
 
-    order = sorted(range(len(rows)), key=lambda i: ones[i])  # two hashes differ by at least their bit-count gap
+    order = sorted((i for i in range(len(rows)) if hashes[i] is not None), key=lambda i: ones[i])
+    # (two hashes differ by at least their bit-count gap)
     for a, i in enumerate(order):
         for j in order[a + 1:]:
             if ones[j] - ones[i] > limit:
                 break
             if bin(hashes[i] ^ hashes[j]).count("1") <= limit:
                 parent[root(i)] = root(j)
+    marked = {}  # photos you marked as the same picture stay together whatever the hash says
+    for i, r in enumerate(rows):
+        if r["manual_group"]:
+            if r["manual_group"] in marked:
+                parent[root(i)] = root(marked[r["manual_group"]])
+            else:
+                marked[r["manual_group"]] = i
     groups = {}
     for i in range(len(rows)):
         groups.setdefault(root(i), []).append(rows[i]["id"])
@@ -877,10 +939,20 @@ def cmd_similar(cfg, args):
     n_groups = sum(len(m) > 1 for m in groups.values())
 
     # owner, size and bin rights, for Drive copies not yet looked up
-    need = db.execute("SELECT id, file_id, account FROM photos WHERE source='drive' AND trashed_at IS NULL "
+    need = db.execute("SELECT * FROM photos WHERE source='drive' AND trashed_at IS NULL "
                       "AND size_bytes IS NULL AND (status='duplicate' OR similar_group IS NOT NULL)").fetchall()
+    drive_meta(cfg, db, need)
+    plan = cleanup_plan(db)
+    spare = [s for g in plan for s in g["spares"] if s["source"] == "drive"]
+    print(f"similar: {n_groups} groups of near-identical shots, {sum(g['kind'] == 'copies' for g in plan)} "
+          f"photos with exact copies; {len(spare)} spare Drive copies, "
+          f"{sum(s['size_bytes'] or 0 for s in spare) / 1e6:.0f} MB")
+
+
+def drive_meta(cfg, db, rows):
+    """Look up owner, size and bin rights for these Drive photos and store them."""
     cache = {}
-    for r in need:
+    for r in rows:
         user = acting_user(cfg, r["account"])
         cache.setdefault(user, service(cfg, "drive", "v3", DRIVE_SCOPES, user))
         try:
@@ -897,11 +969,46 @@ def cmd_similar(cfg, args):
                     int(f.get("quotaBytesUsed") or f.get("size") or 0),
                     "outside the app" if f.get("trashed") else None, r["id"]))
     db.commit()
-    plan = cleanup_plan(db)
-    spare = [s for g in plan for s in g["spares"] if s["source"] == "drive"]
-    print(f"similar: {n_groups} groups of near-identical shots, {sum(g['kind'] == 'copies' for g in plan)} "
-          f"photos with exact copies; {len(spare)} spare Drive copies, "
-          f"{sum(s['size_bytes'] or 0 for s in spare) / 1e6:.0f} MB")
+
+
+def group_photos(cfg, db, ids, bin_spares=False):
+    """Mark these photos as the same picture: one group with their existing groups, remembered
+    through every later `similar` run. With bin_spares, bin every spare you can bin straight away.
+    Returns which photo is kept, which were binned, and why any were not."""
+    ids = [i for i in dict.fromkeys(ids) if db.execute(
+        "SELECT 1 FROM photos WHERE id=? AND status='tagged' AND trashed_at IS NULL", (i,)).fetchone()]
+    if len(ids) < 2:
+        raise PermissionError("Select at least two photos in the library.")
+    marks = ", ".join("?" for _ in ids)
+    old_groups = [r[0] for r in db.execute(f"SELECT DISTINCT similar_group FROM photos WHERE id IN ({marks}) "
+                                           "AND similar_group IS NOT NULL", ids)]
+    old_marks = [r[0] for r in db.execute(f"SELECT DISTINCT manual_group FROM photos WHERE id IN ({marks}) "
+                                          "AND manual_group IS NOT NULL", ids)]
+    members = set(ids)
+    for g in old_groups:
+        members |= {r[0] for r in db.execute("SELECT id FROM photos WHERE similar_group=?", (g,))}
+    for g in old_marks:
+        members |= {r[0] for r in db.execute("SELECT id FROM photos WHERE manual_group=?", (g,))}
+    gid = min(members)
+    db.executemany("UPDATE photos SET similar_group=? WHERE id=?", [(gid, m) for m in members])
+    db.executemany("UPDATE photos SET manual_group=? WHERE id=?",
+                   [(gid, m) for m in set(ids) | {r[0] for g in old_marks for r in db.execute(
+                       "SELECT id FROM photos WHERE manual_group=?", (g,))}])
+    db.commit()
+    drive_meta(cfg, db, db.execute(f"SELECT * FROM photos WHERE source='drive' AND size_bytes IS NULL "
+                                   f"AND id IN ({', '.join('?' for _ in members)})", list(members)).fetchall())
+    group = next(g for g in cleanup_plan(db) if g["id"] == gid)
+    out = {"kept": [k["id"] for k in group["keep"]], "binned": [], "not_binned": []}
+    if bin_spares:
+        for sp in group["spares"]:
+            if sp["trashed_at"] or sp["id"] not in ids:  # only the photos you selected, never others in the group
+                continue
+            if sp["why_not"]:
+                out["not_binned"].append({"id": sp["id"], "why": sp["why_not"]})
+                continue
+            trash_photo(cfg, db, sp["id"])
+            out["binned"].append(sp["id"])
+    return out
 
 
 def rank(r):
@@ -989,7 +1096,7 @@ def render_cleanup(db, lib, allow_trash):
         if keeper:
             act = '<p class="keep">Kept</p>'
         elif r["trashed_at"]:
-            act = (f'<p class="gone">In Drive\'s bin · <button data-a="undo">Undo</button></p>')
+            act = (f'<p class="gone">In Drive’s bin · <button data-a="undo">Undo</button></p>')
         elif r["why_not"]:
             act = f'<p class="why">{esc(r["why_not"])}</p>'
         elif allow_trash:
@@ -1064,9 +1171,10 @@ document.querySelectorAll('button[data-all]').forEach(b=>b.onclick=async()=>{{b.
 </script></body></html>"""
 
 
-def trash_photo(cfg, db, photo_id, undo=False):
-    """Move one spare Drive copy to Drive's bin, or take it back out. Refuses anything that is
-    not a spare by the catalog's own reckoning at this moment."""
+def trash_photo(cfg, db, photo_id, undo=False, any_photo=False):
+    """Move one Drive photo to Drive's bin, or take it back out. From the Cleanup page
+    (any_photo False) it refuses anything that is not a spare by the catalog's own reckoning at
+    this moment; from the library, where you see the photo itself, any photo you can bin goes."""
     if not cfg.get("allow_drive_trash"):
         raise PermissionError('Binning is off. Set "allow_drive_trash": true in the config.')
     r = db.execute("SELECT * FROM photos WHERE id=?", (photo_id,)).fetchone()
@@ -1075,9 +1183,17 @@ def trash_photo(cfg, db, photo_id, undo=False):
     if not undo:
         if r["trashed_at"]:
             raise PermissionError("Already in the bin.")
-        why = spare_status(db, photo_id)
-        if why:
-            raise PermissionError(f"Not binned: {why}.")
+        if r["can_trash"] is None:
+            drive_meta(cfg, db, [r])
+            r = db.execute("SELECT * FROM photos WHERE id=?", (photo_id,)).fetchone()
+        if any_photo:
+            if not r["can_trash"]:
+                raise PermissionError(f"Not binned: owned by {(r['owner'] or 'someone else').split('@')[0]}: "
+                                      "only they can bin it.")
+        else:
+            why = spare_status(db, photo_id)
+            if why:
+                raise PermissionError(f"Not binned: {why}.")
     elif r["trashed_at"] in (None, "gone", "outside the app"):
         raise PermissionError("This one was not binned from here.")
     drive = service(cfg, "drive", "v3", DRIVE_TRASH_SCOPES, acting_user(cfg, r["account"]), interactive=False)

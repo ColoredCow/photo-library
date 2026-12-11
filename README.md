@@ -72,7 +72,9 @@ The Cleanup page (http://localhost:8765/cleanup) lists every group of copies and
 
 To bin spares from the page, set `"allow_drive_trash": true` in `config.json`. The first time you click a bin button, Google's approval page opens in your browser to add write access to Drive; approve it and the photo is binned. (Or approve beforehand with `python3 photo_library.py signin`.)
 
-Each spare then gets a **Move to Drive bin** button. Nothing is binned until you click, the kept photo can never be binned, and binned files stay in Drive's bin for 30 days: **Undo** on the page, or restore in Drive. Only files you can bin get a button. Files other people own are listed by owner, because only they can bin them, and Chat photos stay, because only their sender can remove them. Similarity is judged on a 256-bit difference hash; `similar_max_distance` (default 40) sets how alike two photos must be, and above about 40 unrelated photos start to pair.
+The library page gets the same powers, so you can act where you see a photo. Every Drive photo has a **Bin** button (it asks first when no better copy is kept), and a select box: tick photos that are the same picture, then **Same picture** groups them, or **Same picture: keep one, bin the rest** groups them and bins the selected copies you own. The one you marked ★ Keep is kept, otherwise the best. Groups you make are remembered through every later `similar` run.
+
+On the Cleanup page, each spare gets a **Move to Drive bin** button. Nothing is binned until you click, the kept photo can never be binned, and binned files stay in Drive's bin for 30 days: **Undo** on the page, or restore in Drive. Only files you can bin get a button. Files other people own are listed by owner, because only they can bin them, and Chat photos stay, because only their sender can remove them. Similarity is judged on a 256-bit difference hash; `similar_max_distance` (default 40) sets how alike two photos must be, and above about 40 unrelated photos start to pair.
 
 ## Privacy
 
