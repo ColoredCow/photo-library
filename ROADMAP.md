@@ -20,6 +20,7 @@ Built slowly, one step at a time, by ColoredCow's CEO and Claude. This file is h
 | # | Step | Done when | Status |
 |---|---|---|---|
 | 1 | Public repo, company-neutral | A fresh clone runs for any company from the README; everything about one company sits in `brand.json` and `config.json` | Done, 30 Nov 2026 |
+| 1a | People, typed by hand | Each photo has a People box; names are found by search, a person filter, `export` and `notes`; no face recognition, and names never go to Gemini | Done, 23 Dec 2026 |
 | 2 | Connectors and storage behind one interface | Drive and Chat are plug-ins in the same shape the portal's other modules use for their sources (`poll(since)` returns signals); adding a source means one new file; storage can be local copies or Drive links | Next |
 | 3 | Measurement | Each run records cost, speed and model per photo; the app shows counts; publishing a photo is recorded | |
 | 4 | Public culture gallery | A "public" mark with consent, and a static gallery page anyone can publish | |
@@ -37,5 +38,6 @@ Unsorted. Anything thought of between sessions goes here first.
 
 ## Log
 
+- **23 Dec 2026.** A People box on every photo: names typed by hand, left to right, saved like notes, searchable, with a filter by person, and included in `export` and `notes`. No face recognition or matching. Step 2 is still next.
 - **10 Dec 2026.** Became the second module of ColoredCow's Agentic Portal, after the Work Ledger: its sources will share one connector shape with the portal's other modules. 4,319 of 7,751 photos tagged in eleven days on the free tier; none kept, rejected or noted yet. The daily run now waits for the network before starting.
 - **30 Nov 2026.** Moved out of ColoredCow's internal repo into this public one. Company specifics (categories, places, guardrails, sign-off label) moved from the script into the brand file; `brand.example.json` describes a made-up company. Before this, the same day: brand tags, the buyer standard with reshoot advice, the keep/reject/note app, paging, and photos waiting to be re-tagged kept visible.

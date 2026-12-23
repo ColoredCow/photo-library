@@ -2,7 +2,7 @@
 
 Your company already has the photos its website, careers page and posts need. They are scattered across Google Drive folders and Google Chat spaces, years deep, and nobody has time to look through them. So pages end up with stock images that show nobody real.
 
-Photo Library finds those photos and has Gemini read each one against what your company is about: which of your stories it could illustrate, who it speaks to, where it could go, what must keep it out, and whether it meets the standard your buyers expect. When a photo falls short, it says how to reshoot it and what to fix in the space. You then go through the library in a small local app: keep, reject, and write a note on any photo.
+Photo Library finds those photos and has Gemini read each one against what your company is about: which of your stories it could illustrate, who it speaks to, where it could go, what must keep it out, and whether it meets the standard your buyers expect. When a photo falls short, it says how to reshoot it and what to fix in the space. You then go through the library in a small local app: keep, reject, write a note on any photo, and type in who is in it.
 
 It reads only. Nothing in Drive or Chat is moved, copied, shared or deleted, unless you turn on one opt-in button for clearing spare copies out of Drive (see *Cleanup*).
 
@@ -12,9 +12,9 @@ Built by [ColoredCow](https://coloredcow.com), which runs it on its own photos. 
 
 1. **`scan`** lists every image in the Drive folders and Chat spaces you point it at, reading details only.
 2. **`tag`** downloads each new image, shrinks it to 1600px, and asks Gemini to fill in the tags your brand file defines. Exact and near duplicates are tagged once.
-3. **`serve`** opens the library at http://localhost:8765: filter by story, audience, surface, category, fit and buyer standard; keep, reject or note any photo; read the reshoot advice.
+3. **`serve`** opens the library at http://localhost:8765: filter by story, audience, surface, category, person, fit and buyer standard; keep, reject or note any photo; name the people in it; read the reshoot advice.
 4. **`similar`** groups exact copies and near-identical shots (the same moment, a pose apart) and looks up who owns each spare Drive copy and how big it is. The app's **Cleanup** page shows each group with the copy to keep, the best one unless you marked another Keep.
-5. **`export`** writes `catalog.csv`; **`gallery`** writes a read-only `gallery.html` snapshot; **`notes`** prints every photo you kept, rejected or noted, with its path, so an AI assistant can read your notes beside the images.
+5. **`export`** writes `catalog.csv`; **`gallery`** writes a read-only `gallery.html` snapshot; **`notes`** prints every photo you kept, rejected, noted or named people in, with its path, so an AI assistant can read your notes beside the images.
 
 Everything about your company lives in one file, `brand.json`: who you are, your photo categories and places, your content pillars and stories, audiences, surfaces, guardrails, and the standard buyer-facing images must meet. The script holds only method. Start from [`brand.example.json`](brand.example.json).
 
@@ -66,6 +66,12 @@ python3 photo_library.py serve
 
 Then run `python3 photo_library.py run` daily (cron or launchd) until the backlog clears; it is incremental and stops cleanly when the day's free limit is used.
 
+## People
+
+Each photo has a **People** box. Type the names from left to right, separated by commas, and press Enter or click away; "saved" appears under the note box. The search box then finds the photo by any name, and the **all people** menu filters to one person. Clear the box to remove the names. Spell a person the same way each time (capitals don't matter), because each spelling is its own entry in the menu.
+
+Names are only ever typed by a person. The app does no face recognition or matching, and names are never sent to Gemini. They stay in your library folder: in `catalog.db`, and in the `catalog.csv` and `gallery.html` made from it, so check those two before you share them.
+
 ## Cleanup
 
 The Cleanup page (http://localhost:8765/cleanup) lists every group of copies and near-identical shots, biggest savings first. One photo in each group is kept: the one you marked **Keep**, otherwise the one Gemini read best, Drive over Chat when they tie. **Keep this too** protects a photo that is a different picture after all.
@@ -78,12 +84,13 @@ On the Cleanup page, each spare gets a **Move to Drive bin** button. Nothing is 
 
 ## Privacy
 
-These are photos of your people. Four rules are worth keeping:
+These are photos of your people. Five rules are worth keeping:
 
 1. **On Gemini's free tier, Google may use what you send to improve its products.** Point the free tier only at photos already meant to be seen: event, office and offsite folders, and team spaces where photos are shared. For anything more private, link billing to the Cloud project first; paid use is not used for training.
 2. **Individual Drives only with the person's yes.** Direct messages stay off (`include_dms: false`).
 3. **The library stays out of git.** It lives in `library_dir`, outside the repo.
 4. **Faces mean consent before publishing.** The app marks photos with recognisable faces. Gemini's flags are a first filter, not clearance.
+5. **A name on a photo is not consent.** The People box records who is in it, so you know whom to ask.
 
 ## Cost
 

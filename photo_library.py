@@ -199,10 +199,16 @@ def open_db(cfg):
     for col in ("pillars", "stories", "audiences", "surfaces", "flags", "brand_fit INTEGER", "story_hook", "folder",
                 "global_read INTEGER", "global_issues", "reshoot", "setting_fixes", "crop_rescue",
                 "decision", "note", "note_at", "similar_group", "owner", "can_trash INTEGER",
-                "size_bytes INTEGER", "trashed_at", "manual_group"):
+                "size_bytes INTEGER", "trashed_at", "manual_group", "people"):
         if col.split()[0] not in have:
             db.execute(f"ALTER TABLE photos ADD COLUMN {col}")
     return db
+
+
+def clean_people(text):
+    """Names as a person typed them, in the same order, with the spacing and commas tidied.
+    Typed by hand only: the app never guesses who is in a photo, and names never go to Gemini."""
+    return ", ".join(filter(None, (" ".join(name.split()) for name in (text or "").split(","))))
 
 
 def upsert(db, row):
@@ -630,7 +636,7 @@ def cmd_tag(cfg, args):
 # ---------------------------------------------------------------- gallery and export
 
 def render_page(db, lib, allow_trash=False):
-    """The library page. Opened from the local app it can keep, reject and take notes, mark
+    """The library page. Opened from the local app it can keep, reject, take notes and names, mark
     photos as the same picture and bin Drive photos; opened as a file it is read-only."""
     # Also shows photos tagged under an earlier version of the tags and waiting to be re-tagged,
     # marked as such, so a change to the tags never hides photos already seen.
@@ -673,7 +679,7 @@ def render_page(db, lib, allow_trash=False):
         cards.append(
             f'<figure id="{esc(r["id"])}" {attrs} data-source="{esc(r["source"])}" data-spare="{int(role.get(r["id"], "").startswith("Spare"))}" data-usable="{r["usable"]}" data-fit="{r["brand_fit"] or 0}" '
             f'data-global="{r["global_read"] or 0}" data-call="{int(bool(set(flags) & CALL_FLAGS))}" '
-            f'data-pending="{int(pending)}" data-decision="{esc(r["decision"])}" data-hasnote="{int(bool(r["note"]))}" data-text="{esc(text)}">'
+            f'data-pending="{int(pending)}" data-decision="{esc(r["decision"])}" data-hasnote="{int(bool(r["note"]))}" data-people="{esc(r["people"])}" data-text="{esc(text)}">'
             f'<a href="{esc(link or rel)}" target="_blank"><img loading="lazy" src="{esc(rel)}" alt="{esc(r["alt_text"])}"></a>'
             f'<figcaption><div class="act"><label class="pick" title="Select, to mark photos as the same picture">'
             f'<input type="checkbox"></label><button data-d="keep" title="Keep">★ Keep</button>'
@@ -693,7 +699,8 @@ def render_page(db, lib, allow_trash=False):
             + advice
             + f'<small>{"Drive" if r["source"] == "drive" else "Chat"} · {esc(r["folder"] or r["place"])}</small>'
             + (f'<br><em>{esc(" · ".join(notes))}</em>' if notes else "")
-            + f'<textarea placeholder="Your note on this image: what it is for, what to change…">{esc(r["note"])}</textarea>'
+            + f'<input class="people" aria-label="People in this photo" placeholder="People, left to right, separated by commas" value="{esc(r["people"])}">'
+            f'<textarea placeholder="Your note on this image: what it is for, what to change…">{esc(r["note"])}</textarea>'
             f'<span class="saved"></span></figcaption></figure>')
 
     def select(name, keys):
@@ -716,13 +723,13 @@ figure[data-decision=keep]{{outline:2px solid var(--ok)}}figure[data-decision=re
 img{{width:100%;aspect-ratio:4/3;object-fit:cover;display:block}}figcaption{{padding:8px;line-height:1.4}}
 figcaption p{{margin:4px 0}}.hook{{font-style:italic}}.pending{{font-size:12px;color:var(--warn)}}.tags{{color:var(--soft);font-size:12px}}em{{color:var(--warn)}}
 details{{margin:6px 0;font-size:13px}}summary{{cursor:pointer;color:var(--soft)}}
-textarea{{width:100%;box-sizing:border-box;margin-top:6px;min-height:44px;font:13px system-ui;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:4px}}
+textarea{{min-height:44px}}textarea,.people{{width:100%;box-sizing:border-box;margin-top:6px;font:13px system-ui;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:4px}}
 .act{{display:flex;gap:6px;margin-bottom:6px}}.act button{{font-size:12px;cursor:pointer}}.saved{{font-size:11px;color:var(--ok)}}
 .grp{{font-size:12px;color:var(--soft)}}.pick{{margin-right:auto}}.bin{{color:var(--warn)}}figure.chosen{{outline:3px solid #2a6fd6}}
 figure.binned{{opacity:.35}}#selbar{{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);padding:10px 16px;display:none;gap:8px;align-items:center;z-index:2}}
 #selbar button{{font-size:13px;cursor:pointer}}body{{padding-bottom:60px}}
-body.readonly .act,body.readonly textarea:placeholder-shown,body.readonly #selbar{{display:none!important}}</style></head><body>
-<div class="bar"><select data-f="source"><option value="">Drive and Chat</option><option value="drive">Drive</option><option value="chat">Chat</option></select>{select("pillars", _keys("pillars"))}{select("stories", _keys("stories"))}{select("audiences", _keys("audiences"))}{select("surfaces", _keys("surfaces"))}{select("category", list(CATEGORIES))}
+body.readonly .act,body.readonly textarea:placeholder-shown,body.readonly .people:placeholder-shown,body.readonly #selbar{{display:none!important}}</style></head><body>
+<div class="bar"><select data-f="source"><option value="">Drive and Chat</option><option value="drive">Drive</option><option value="chat">Chat</option></select>{select("pillars", _keys("pillars"))}{select("stories", _keys("stories"))}{select("audiences", _keys("audiences"))}{select("surfaces", _keys("surfaces"))}{select("category", list(CATEGORIES))}<select id="person"><option value="">all people</option></select>
 {num("fit", "fit", 1)}{num("world", "world", 1)}
 <label><input type="checkbox" id="usable"> usable only</label>
 <label><input type="checkbox" id="nocall"> skip {esc(CALL_LABEL)}</label>
@@ -737,7 +744,13 @@ body.readonly .act,body.readonly textarea:placeholder-shown,body.readonly #selba
 <script>
 const live=location.protocol.startsWith('http'); if(!live) document.body.classList.add('readonly');
 const sel=[...document.querySelectorAll('select[data-f]')];
-const ctl=[...sel,fit,world,usable,nocall,show,q];
+const ctl=[...sel,person,fit,world,usable,nocall,show,q];
+const namesOf=e=>e.dataset.people.split(', ').filter(Boolean);
+const people=()=>{{const was=person.value,m=new Map();
+ document.querySelectorAll('figure').forEach(e=>namesOf(e).forEach(x=>m.has(x.toLowerCase())||m.set(x.toLowerCase(),x)));
+ if(was&&!m.has(was))m.set(was,person.selectedOptions[0].textContent);
+ person.replaceChildren(new Option('all people',''),...[...m].sort((a,b)=>a[1].localeCompare(b[1])).map(([k,x])=>new Option(x,k)));person.value=was}};
+people();
 const keyOf=c=>c.id||c.dataset.f;
 const saved=JSON.parse(sessionStorage.libState||'null');delete sessionStorage.libState;
 if(saved)ctl.forEach(c=>{{const v=saved.v[keyOf(c)];if(v!==undefined)c.type=='checkbox'?c.checked=v:c.value=v}});
@@ -749,10 +762,11 @@ document.querySelectorAll('figure').forEach(e=>{{const d=e.dataset;
 let s=sel.every(x=>!x.value||(d[x.dataset.f]||'').split(', ').includes(x.value))
 &&(+d.fit>=+fit.value||(d.pending=='1'&&fit.value=='1'))&&(+d.global>=+world.value||(d.pending=='1'&&world.value=='1'))&&(!usable.checked||d.usable=='1')&&(!nocall.checked||d.call=='0')
 &&(show.value=='all'||(show.value=='active'&&d.decision!='reject')||(show.value=='note'&&d.hasnote=='1')||d.decision==show.value)
-&&(!t||d.text.includes(t));e.style.display=(s&&n<limit)?'':'none';n+=s}});
+&&(!person.value||namesOf(e).some(x=>x.toLowerCase()==person.value))
+&&(!t||d.text.includes(t)||d.people.toLowerCase().includes(t));e.style.display=(s&&n<limit)?'':'none';n+=s}});
 document.getElementById('n').textContent=Math.min(n,limit)+' of '+n+' photos';
 more.style.display=n>limit?'':'none';more.textContent='Show '+Math.min(PAGE,n-limit)+' more'}};
-[...sel,fit,world,usable,nocall,show,q].forEach(e=>e.oninput=()=>{{limit=PAGE;f()}});
+ctl.forEach(e=>e.oninput=()=>{{limit=PAGE;f()}});
 more.onclick=()=>{{limit+=PAGE;f()}};f();if(saved)scrollTo(0,saved.y);
 const post=(path,body)=>fetch(path,{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}}).then(r=>{{if(!r.ok)throw r;return r}});
 document.querySelectorAll('figure').forEach(e=>{{
@@ -766,6 +780,8 @@ document.querySelectorAll('figure').forEach(e=>{{
   .catch(x=>{{(x.text?x.text():Promise.resolve(String(x))).then(alert);bn.disabled=false;bn.textContent='Bin'}})}};
  const ta=e.querySelector('textarea'),ok=e.querySelector('.saved');
  ta.onchange=()=>post('/api/note',{{id:e.id,note:ta.value}}).then(()=>{{e.dataset.hasnote=ta.value.trim()?'1':'0';ok.textContent='saved';setTimeout(()=>ok.textContent='',1500)}}).catch(()=>ok.textContent='not saved');
+ const pp=e.querySelector('.people');
+ pp.onchange=()=>post('/api/people',{{id:e.id,people:pp.value}}).then(r=>r.json()).then(o=>{{pp.value=e.dataset.people=o.people;people();ok.textContent='saved';setTimeout(()=>ok.textContent='',1500)}}).catch(()=>ok.textContent='not saved');
 }});
 const chosen=()=>[...document.querySelectorAll('figure.chosen')].map(e=>e.id);
 const bar=()=>{{const n=chosen().length;selbar.style.display=n?'flex':'none';seln.textContent=n+' selected'}};
@@ -790,7 +806,7 @@ def cmd_gallery(cfg, args):
 
 
 def cmd_serve(cfg, args):
-    """The library as a local app: browse, keep, reject and note. Listens on this Mac only."""
+    """The library as a local app: browse, keep, reject, note and name. Listens on this Mac only."""
     import http.server
     lib = cfg["library_dir"].resolve()
 
@@ -854,6 +870,11 @@ def cmd_serve(cfg, args):
                 elif self.path == "/api/note":
                     note = (body.get("note") or "").strip()[:4000]
                     db.execute("UPDATE photos SET note=?, note_at=? WHERE id=?", (note or None, now if note else None, body["id"]))
+                elif self.path == "/api/people":
+                    people = clean_people((body.get("people") or "")[:1000])
+                    db.execute("UPDATE photos SET people=? WHERE id=?", (people or None, body["id"]))
+                    db.commit()
+                    return self._send(200, json.dumps({"ok": True, "people": people}), "application/json")
                 else:
                     return self._send(400, "bad request", "text/plain")
                 db.commit()
@@ -868,11 +889,14 @@ def cmd_serve(cfg, args):
 
 
 def cmd_notes(cfg, args):
-    """Every photo with a note or a decision, for reading a note beside its image."""
+    """Every photo with a note, a decision or names, for reading a note beside its image."""
     db = open_db(cfg)
-    for r in db.execute("SELECT * FROM photos WHERE note IS NOT NULL OR decision IS NOT NULL ORDER BY note_at DESC"):
+    for r in db.execute("SELECT * FROM photos WHERE note IS NOT NULL OR decision IS NOT NULL "
+                        "OR people IS NOT NULL ORDER BY note_at DESC"):
         print(f"--- {r['id']}  [{r['decision'] or 'no decision'}]")
         print(f"image: {r['local_path']}\nfrom: {r['folder'] or r['place']}  ({(r['created'] or '')[:10]})")
+        if r["people"]:
+            print(f"people (left to right): {r['people']}")
         print(f"gemini: {r['description']}\nhook: {r['story_hook']}\nnote ({r['note_at']}): {r['note']}\n")
 
 
@@ -880,7 +904,7 @@ def cmd_export(cfg, args):
     db = open_db(cfg)
     cols = ["id", "category", "usable", "brand_fit", "pillars", "stories", "audiences", "surfaces",
             "flags", "faces", "quality", "authenticity", "global_read", "global_issues", "reshoot",
-            "setting_fixes", "crop_rescue", "decision", "note", "story_hook", "created", "folder", "place",
+            "setting_fixes", "crop_rescue", "decision", "note", "people", "story_hook", "created", "folder", "place",
             "account", "description", "alt_text", "tags", "link", "local_path", "status"]
     out = cfg["library_dir"] / "catalog.csv"
     with out.open("w", newline="") as fh:
