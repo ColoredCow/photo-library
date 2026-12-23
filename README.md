@@ -70,7 +70,28 @@ Then run `python3 photo_library.py run` daily (cron or launchd) until the backlo
 
 Each photo has a **People** box. Type the names from left to right, separated by commas, and press Enter or click away; "saved" appears under the note box. The search box then finds the photo by any name, and the **all people** menu filters to one person. Clear the box to remove the names. Spell a person the same way each time (capitals don't matter), because each spelling is its own entry in the menu.
 
-Names are only ever typed by a person. The app does no face recognition or matching, and names are never sent to Gemini. They stay in your library folder: in `catalog.db`, and in the `catalog.csv` and `gallery.html` made from it, so check those two before you share them.
+Names are never sent to Gemini. They stay in your library folder: in `catalog.db`, and in the `catalog.csv` and `gallery.html` made from it, so check those two before you share them.
+
+## Faces
+
+Typing names on thousands of photos is slow. The Faces page (http://localhost:8765/faces) shows you each face once: name it, and the app suggests that name on the other photos of that person. It is off until you turn it on, because matching faces is a bigger step than storing photos. **Decide first whether your people should be told or asked; in many places the law says they must be.**
+
+```bash
+pip3 install -r requirements-faces.txt
+```
+
+Set `"face_matching": true` in `config.json`, then look for faces. The first run downloads two small open-source models from OpenCV (39 MB, checked against the published checksums) and takes roughly ten minutes for 7,000 photos; after that only new photos are looked at, and `run` does it for you.
+
+```bash
+python3 photo_library.py faces
+```
+
+- **Who is this?** Groups of faces that look like one person, most photos first. Click any face that is someone else to leave it out, type the name, save. One person can have several groups; give them the same name. **Not now** moves a group to the end. **Never name this person** stops the app asking about someone or naming them; use it for children, guests and anyone who asks.
+- **Is this right?** Likely matches the app is not sure of. It learns from each Yes and No.
+- **On the library page**, matched names show as *Suggested*, apart from the names in the People box: ✓ moves a name into the box, ✕ removes it for good. Search, the person menu, `export` (column `people_auto`) and `notes` include suggestions. A name you typed is never changed.
+- **Stop matching** takes a person's suggested names off every photo. `python3 photo_library.py faces --erase` deletes all face data and every suggestion, and keeps the names you typed or confirmed.
+
+Everything runs on your computer: no face, and nothing computed from one, is sent anywhere. It does make mistakes, mostly with side views, blur and people who look alike, so check a suggested name before you publish it. Nothing is matched to a person until the app has five faces of them, and faces under 45 pixels are left alone.
 
 ## Cleanup
 
@@ -84,13 +105,14 @@ On the Cleanup page, each spare gets a **Move to Drive bin** button. Nothing is 
 
 ## Privacy
 
-These are photos of your people. Five rules are worth keeping:
+These are photos of your people. Six rules are worth keeping:
 
 1. **On Gemini's free tier, Google may use what you send to improve its products.** Point the free tier only at photos already meant to be seen: event, office and offsite folders, and team spaces where photos are shared. For anything more private, link billing to the Cloud project first; paid use is not used for training.
 2. **Individual Drives only with the person's yes.** Direct messages stay off (`include_dms: false`).
 3. **The library stays out of git.** It lives in `library_dir`, outside the repo.
 4. **Faces mean consent before publishing.** The app marks photos with recognisable faces. Gemini's flags are a first filter, not clearance.
 5. **A name on a photo is not consent.** The People box records who is in it, so you know whom to ask.
+6. **Face data is sensitive.** The Faces page is off by default. If you turn it on, `catalog.db` holds numbers that can recognise your people: keep it on your computer, and use `faces --erase` when you no longer need it.
 
 ## Cost
 

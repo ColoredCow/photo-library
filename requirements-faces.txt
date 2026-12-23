@@ -1,0 +1,3 @@
+# Only for the opt-in Faces page (see README). Runs on your computer.
+numpy>=1.24
+opencv-python-headless>=4.8

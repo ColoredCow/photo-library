@@ -40,5 +40,6 @@
   },
   "tag_last": [],
   "similar_max_distance": 40,
-  "allow_drive_trash": false
+  "allow_drive_trash": false,
+  "face_matching": false
 }

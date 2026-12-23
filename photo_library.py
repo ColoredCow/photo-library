@@ -8,7 +8,8 @@ Run from this folder:
     python3 photo_library.py run       # all three, in order
     python3 photo_library.py export    # write catalog.csv
     python3 photo_library.py similar   # group exact copies and near-identical shots
-    python3 photo_library.py serve     # the library as a local app, with a Cleanup page
+    python3 photo_library.py faces     # opt-in: find faces, so you can name each person once
+    python3 photo_library.py serve     # the library as a local app, with Cleanup and Faces pages
 
 Common flags: --config config.json   --limit 20 (try on a few first)
 
@@ -199,7 +200,7 @@ def open_db(cfg):
     for col in ("pillars", "stories", "audiences", "surfaces", "flags", "brand_fit INTEGER", "story_hook", "folder",
                 "global_read INTEGER", "global_issues", "reshoot", "setting_fixes", "crop_rescue",
                 "decision", "note", "note_at", "similar_group", "owner", "can_trash INTEGER",
-                "size_bytes INTEGER", "trashed_at", "manual_group", "people"):
+                "size_bytes INTEGER", "trashed_at", "manual_group", "people", "people_auto"):
         if col.split()[0] not in have:
             db.execute(f"ALTER TABLE photos ADD COLUMN {col}")
     return db
@@ -207,7 +208,7 @@ def open_db(cfg):
 
 def clean_people(text):
     """Names as a person typed them, in the same order, with the spacing and commas tidied.
-    Typed by hand only: the app never guesses who is in a photo, and names never go to Gemini."""
+    Names never go to Gemini. Names the app suggests are kept apart, in people_auto (see faces.py)."""
     return ", ".join(filter(None, (" ".join(name.split()) for name in (text or "").split(","))))
 
 
@@ -635,7 +636,7 @@ def cmd_tag(cfg, args):
 
 # ---------------------------------------------------------------- gallery and export
 
-def render_page(db, lib, allow_trash=False):
+def render_page(db, lib, allow_trash=False, face_matching=False):
     """The library page. Opened from the local app it can keep, reject, take notes and names, mark
     photos as the same picture and bin Drive photos; opened as a file it is read-only."""
     # Also shows photos tagged under an earlier version of the tags and waiting to be re-tagged,
@@ -679,7 +680,7 @@ def render_page(db, lib, allow_trash=False):
         cards.append(
             f'<figure id="{esc(r["id"])}" {attrs} data-source="{esc(r["source"])}" data-spare="{int(role.get(r["id"], "").startswith("Spare"))}" data-usable="{r["usable"]}" data-fit="{r["brand_fit"] or 0}" '
             f'data-global="{r["global_read"] or 0}" data-call="{int(bool(set(flags) & CALL_FLAGS))}" '
-            f'data-pending="{int(pending)}" data-decision="{esc(r["decision"])}" data-hasnote="{int(bool(r["note"]))}" data-people="{esc(r["people"])}" data-text="{esc(text)}">'
+            f'data-pending="{int(pending)}" data-decision="{esc(r["decision"])}" data-hasnote="{int(bool(r["note"]))}" data-people="{esc(r["people"])}" data-maybe="{esc(r["people_auto"])}" data-text="{esc(text)}">'
             f'<a href="{esc(link or rel)}" target="_blank"><img loading="lazy" src="{esc(rel)}" alt="{esc(r["alt_text"])}"></a>'
             f'<figcaption><div class="act"><label class="pick" title="Select, to mark photos as the same picture">'
             f'<input type="checkbox"></label><button data-d="keep" title="Keep">★ Keep</button>'
@@ -700,6 +701,10 @@ def render_page(db, lib, allow_trash=False):
             + f'<small>{"Drive" if r["source"] == "drive" else "Chat"} · {esc(r["folder"] or r["place"])}</small>'
             + (f'<br><em>{esc(" · ".join(notes))}</em>' if notes else "")
             + f'<input class="people" aria-label="People in this photo" placeholder="People, left to right, separated by commas" value="{esc(r["people"])}">'
+            + (f'<p class="maybe">Suggested: ' + " ".join(
+                f'<span data-n="{esc(n)}">{esc(n)} <button data-r="right" title="Right: add to People">✓</button>'
+                f'<button data-r="wrong" title="Wrong: not this person">✕</button></span>'
+                for n in r["people_auto"].split(", ")) + "</p>" if r["people_auto"] else "") +
             f'<textarea placeholder="Your note on this image: what it is for, what to change…">{esc(r["note"])}</textarea>'
             f'<span class="saved"></span></figcaption></figure>')
 
@@ -728,13 +733,14 @@ textarea{{min-height:44px}}textarea,.people{{width:100%;box-sizing:border-box;ma
 .grp{{font-size:12px;color:var(--soft)}}.pick{{margin-right:auto}}.bin{{color:var(--warn)}}figure.chosen{{outline:3px solid #2a6fd6}}
 figure.binned{{opacity:.35}}#selbar{{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);padding:10px 16px;display:none;gap:8px;align-items:center;z-index:2}}
 #selbar button{{font-size:13px;cursor:pointer}}body{{padding-bottom:60px}}
-body.readonly .act,body.readonly textarea:placeholder-shown,body.readonly .people:placeholder-shown,body.readonly #selbar{{display:none!important}}</style></head><body>
+.maybe{{color:var(--soft);font-size:12px}}.maybe span{{white-space:nowrap;margin-right:6px}}.maybe button{{cursor:pointer;font-size:11px}}
+body.readonly .maybe button,body.readonly .act,body.readonly textarea:placeholder-shown,body.readonly .people:placeholder-shown,body.readonly #selbar{{display:none!important}}</style></head><body>
 <div class="bar"><select data-f="source"><option value="">Drive and Chat</option><option value="drive">Drive</option><option value="chat">Chat</option></select>{select("pillars", _keys("pillars"))}{select("stories", _keys("stories"))}{select("audiences", _keys("audiences"))}{select("surfaces", _keys("surfaces"))}{select("category", list(CATEGORIES))}<select id="person"><option value="">all people</option></select>
 {num("fit", "fit", 1)}{num("world", "world", 1)}
 <label><input type="checkbox" id="usable"> usable only</label>
 <label><input type="checkbox" id="nocall"> skip {esc(CALL_LABEL)}</label>
 <select id="show"><option value="active">not rejected</option><option value="keep">kept</option><option value="reject">rejected</option><option value="note">with a note</option><option value="all">all</option></select>
-<input id="q" placeholder="search" size="18"><span id="n"></span><a class="act" href="/cleanup">Cleanup: copies and near-identical shots →</a></div>
+<input id="q" placeholder="search" size="18"><span id="n"></span><a class="act" href="/cleanup">Cleanup: copies and near-identical shots →</a>{'<a class="act" href="/faces">Faces: name people →</a>' if face_matching else ''}</div>
 <div class="grid">{''.join(cards)}</div>
 <div id="selbar"><b id="seln"></b>
 <button id="same" title="Group them; the one marked Keep, or else the best, is kept">Same picture</button>
@@ -745,12 +751,14 @@ body.readonly .act,body.readonly textarea:placeholder-shown,body.readonly .peopl
 const live=location.protocol.startsWith('http'); if(!live) document.body.classList.add('readonly');
 const sel=[...document.querySelectorAll('select[data-f]')];
 const ctl=[...sel,person,fit,world,usable,nocall,show,q];
-const namesOf=e=>e.dataset.people.split(', ').filter(Boolean);
+const namesOf=e=>(e.dataset.people+', '+e.dataset.maybe).split(', ').filter(Boolean);
 const people=()=>{{const was=person.value,m=new Map();
  document.querySelectorAll('figure').forEach(e=>namesOf(e).forEach(x=>m.has(x.toLowerCase())||m.set(x.toLowerCase(),x)));
  if(was&&!m.has(was))m.set(was,person.selectedOptions[0].textContent);
  person.replaceChildren(new Option('all people',''),...[...m].sort((a,b)=>a[1].localeCompare(b[1])).map(([k,x])=>new Option(x,k)));person.value=was}};
 people();
+const ask=new URLSearchParams(location.search).get('person');
+if(ask){{person.value=ask.toLowerCase();if(!person.value)person.value='';history.replaceState(null,'',location.pathname)}}
 const keyOf=c=>c.id||c.dataset.f;
 const saved=JSON.parse(sessionStorage.libState||'null');delete sessionStorage.libState;
 if(saved)ctl.forEach(c=>{{const v=saved.v[keyOf(c)];if(v!==undefined)c.type=='checkbox'?c.checked=v:c.value=v}});
@@ -763,7 +771,7 @@ let s=sel.every(x=>!x.value||(d[x.dataset.f]||'').split(', ').includes(x.value))
 &&(+d.fit>=+fit.value||(d.pending=='1'&&fit.value=='1'))&&(+d.global>=+world.value||(d.pending=='1'&&world.value=='1'))&&(!usable.checked||d.usable=='1')&&(!nocall.checked||d.call=='0')
 &&(show.value=='all'||(show.value=='active'&&d.decision!='reject')||(show.value=='note'&&d.hasnote=='1')||d.decision==show.value)
 &&(!person.value||namesOf(e).some(x=>x.toLowerCase()==person.value))
-&&(!t||d.text.includes(t)||d.people.toLowerCase().includes(t));e.style.display=(s&&n<limit)?'':'none';n+=s}});
+&&(!t||d.text.includes(t)||(d.people+', '+d.maybe).toLowerCase().includes(t));e.style.display=(s&&n<limit)?'':'none';n+=s}});
 document.getElementById('n').textContent=Math.min(n,limit)+' of '+n+' photos';
 more.style.display=n>limit?'':'none';more.textContent='Show '+Math.min(PAGE,n-limit)+' more'}};
 ctl.forEach(e=>e.oninput=()=>{{limit=PAGE;f()}});
@@ -780,6 +788,9 @@ document.querySelectorAll('figure').forEach(e=>{{
   .catch(x=>{{(x.text?x.text():Promise.resolve(String(x))).then(alert);bn.disabled=false;bn.textContent='Bin'}})}};
  const ta=e.querySelector('textarea'),ok=e.querySelector('.saved');
  ta.onchange=()=>post('/api/note',{{id:e.id,note:ta.value}}).then(()=>{{e.dataset.hasnote=ta.value.trim()?'1':'0';ok.textContent='saved';setTimeout(()=>ok.textContent='',1500)}}).catch(()=>ok.textContent='not saved');
+ e.querySelectorAll('.maybe button').forEach(b=>b.onclick=()=>{{const s=b.closest('span');
+  post('/api/people/'+b.dataset.r,{{id:e.id,name:s.dataset.n}}).then(r=>r.json()).then(o=>{{
+   pp.value=e.dataset.people=o.people;e.dataset.maybe=o.maybe;s.remove();if(!o.maybe)e.querySelector('.maybe').remove();people()}}).catch(()=>ok.textContent='not saved')}});
  const pp=e.querySelector('.people');
  pp.onchange=()=>post('/api/people',{{id:e.id,people:pp.value}}).then(r=>r.json()).then(o=>{{pp.value=e.dataset.people=o.people;people();ok.textContent='saved';setTimeout(()=>ok.textContent='',1500)}}).catch(()=>ok.textContent='not saved');
 }});
@@ -808,6 +819,8 @@ def cmd_gallery(cfg, args):
 def cmd_serve(cfg, args):
     """The library as a local app: browse, keep, reject, note and name. Listens on this Mac only."""
     import http.server
+    import threading
+    FACES_LOCK = threading.Lock()  # one answer at a time: each one re-matches the whole library
     lib = cfg["library_dir"].resolve()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -826,9 +839,16 @@ def cmd_serve(cfg, args):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path in ("/", "/index.html"):
-                return self._send(200, render_page(open_db(cfg), lib, bool(cfg.get("allow_drive_trash"))))
+                return self._send(200, render_page(open_db(cfg), lib, bool(cfg.get("allow_drive_trash")), bool(cfg.get("face_matching"))))
             if path == "/cleanup":
                 return self._send(200, render_cleanup(open_db(cfg), lib, bool(cfg.get("allow_drive_trash"))))
+            if cfg.get("face_matching") and path == "/faces":
+                import faces
+                return self._send(200, faces.render(open_db(cfg)))
+            if cfg.get("face_matching") and path.startswith("/face/") and path[6:-4].isdigit():
+                import faces
+                jpeg = faces.thumb(open_db(cfg), int(path[6:-4]))
+                return self._send(200, jpeg, "image/jpeg") if jpeg else self._send(404, "not found", "text/plain")
             from urllib.parse import unquote
             target = (lib / unquote(path.lstrip("/"))).resolve()
             if lib not in target.parents or not target.is_file() or target.suffix.lower() != ".jpg":
@@ -852,6 +872,15 @@ def cmd_serve(cfg, args):
                     except PermissionError as e:
                         return self._send(409, str(e), "text/plain")
                     return self._send(200, json.dumps(out), "application/json")
+                if self.path.startswith(("/api/faces/", "/api/people/")) and cfg.get("face_matching"):
+                    import faces
+                    with FACES_LOCK:
+                        if not faces.answer(db, self.path, body):
+                            return self._send(400, "bad request", "text/plain")
+                        db.commit()
+                    r = db.execute("SELECT people, people_auto FROM photos WHERE id=?", (body.get("id"),)).fetchone()
+                    return self._send(200, json.dumps({"ok": True, "people": (r and r["people"]) or "",
+                                                       "maybe": (r and r["people_auto"]) or ""}), "application/json")
                 if not db.execute("SELECT 1 FROM photos WHERE id=?", (body.get("id"),)).fetchone():
                     return self._send(404, "no such photo", "text/plain")
                 now = dt.datetime.now().isoformat(timespec="seconds")
@@ -873,6 +902,11 @@ def cmd_serve(cfg, args):
                 elif self.path == "/api/people":
                     people = clean_people((body.get("people") or "")[:1000])
                     db.execute("UPDATE photos SET people=? WHERE id=?", (people or None, body["id"]))
+                    if cfg.get("face_matching"):
+                        import faces
+                        faces.setup(db)
+                        faces.learn(db, body["id"])
+                        faces.write_names(db)
                     db.commit()
                     return self._send(200, json.dumps({"ok": True, "people": people}), "application/json")
                 else:
@@ -892,11 +926,13 @@ def cmd_notes(cfg, args):
     """Every photo with a note, a decision or names, for reading a note beside its image."""
     db = open_db(cfg)
     for r in db.execute("SELECT * FROM photos WHERE note IS NOT NULL OR decision IS NOT NULL "
-                        "OR people IS NOT NULL ORDER BY note_at DESC"):
+                        "OR people IS NOT NULL OR people_auto IS NOT NULL ORDER BY note_at DESC"):
         print(f"--- {r['id']}  [{r['decision'] or 'no decision'}]")
         print(f"image: {r['local_path']}\nfrom: {r['folder'] or r['place']}  ({(r['created'] or '')[:10]})")
         if r["people"]:
             print(f"people (left to right): {r['people']}")
+        if r["people_auto"]:
+            print(f"suggested by face matching, not confirmed: {r['people_auto']}")
         print(f"gemini: {r['description']}\nhook: {r['story_hook']}\nnote ({r['note_at']}): {r['note']}\n")
 
 
@@ -904,7 +940,7 @@ def cmd_export(cfg, args):
     db = open_db(cfg)
     cols = ["id", "category", "usable", "brand_fit", "pillars", "stories", "audiences", "surfaces",
             "flags", "faces", "quality", "authenticity", "global_read", "global_issues", "reshoot",
-            "setting_fixes", "crop_rescue", "decision", "note", "people", "story_hook", "created", "folder", "place",
+            "setting_fixes", "crop_rescue", "decision", "note", "people", "people_auto", "story_hook", "created", "folder", "place",
             "account", "description", "alt_text", "tags", "link", "local_path", "status"]
     out = cfg["library_dir"] / "catalog.csv"
     with out.open("w", newline="") as fh:
@@ -1227,6 +1263,13 @@ def trash_photo(cfg, db, photo_id, undo=False, any_photo=False):
     db.commit()
 
 
+def cmd_faces(cfg, args):
+    """Find and match faces on this computer (opt-in; see faces.py), or erase all face data."""
+    import faces
+    db = open_db(cfg)
+    faces.erase(db) if args.erase else faces.cmd_faces(cfg, db, args.limit)
+
+
 def cmd_signin(cfg, args):
     """Sign in once more, in a browser, to add write access to Drive for the bin button."""
     if cfg.get("auth", {}).get("mode") == "service_account":
@@ -1238,16 +1281,19 @@ def cmd_signin(cfg, args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["scan", "tag", "gallery", "export", "run", "serve", "notes", "similar", "signin"])
+    p.add_argument("command", choices=["scan", "tag", "gallery", "export", "run", "serve", "notes", "similar", "signin", "faces"])
     p.add_argument("--config", default=str(HERE / "config.json"))
     p.add_argument("--limit", type=int, default=0, help="stop after this many images (for a trial)")
     p.add_argument("--sample", action="store_true", help="tag a random spread instead of the usual order")
+    p.add_argument("--erase", action="store_true", help="with `faces`: delete all face data and suggested names")
     args = p.parse_args()
     cfg = load_config(args.config)
     load_brand(cfg.get("brand_file", "brand.json"))
     steps = {"scan": [cmd_scan], "tag": [cmd_tag], "gallery": [cmd_gallery], "export": [cmd_export],
              "run": [cmd_scan, cmd_tag, cmd_similar, cmd_gallery, cmd_export], "serve": [cmd_serve],
-             "notes": [cmd_notes], "similar": [cmd_similar], "signin": [cmd_signin]}[args.command]
+             "notes": [cmd_notes], "similar": [cmd_similar], "signin": [cmd_signin], "faces": [cmd_faces]}[args.command]
+    if args.command == "run" and cfg.get("face_matching"):
+        steps.insert(3, cmd_faces)
     for step in steps:
         step(cfg, args)
 
